@@ -1,0 +1,30 @@
+// Everything that decides safety lives here: plain Kotlin, tested on the laptop.
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+kotlin {
+    compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+}
+
+// ./gradlew -q :core:replay -Pcap=/path/a.bin[,/path/b.bin]
+tasks.register('replay', JavaExec) {
+    classpath = sourceSets.main.runtimeClasspath
+    mainClass = 'com.expiation.robotagent.core.ReplayKt'
+    args = (project.findProperty('cap')?.toString()?.split(',') ?: []) as List
+}
+
+// Dry runs of tools/agent.sh: ./gradlew -q :core:fakeAgent
+tasks.register('fakeAgent', JavaExec) {
+    classpath = sourceSets.test.runtimeClasspath
+    mainClass = 'com.expiation.robotagent.core.FakeAgentKt'
+}
