@@ -12,6 +12,7 @@
 #   agent lease-drop <secs>  ASKS FIRST. UV run, then stop renewing the lease: how fast do lamps go off?
 #   agent kill               kill -9 the agent's main process: the guardian must send OFF
 #   agent stop               POST /v1/stop
+#   agent preview <page>     show a sign with sample data (READY COUNTDOWN UV_ON PAUSED MOVING ESTOP RUN_DONE UV_OFF NOT_READY), 'cycle', or 'off'
 #   agent pull               pull the agent's raw captures and replay them through the core logic
 #   agent restore            stop the agent, relaunch Reeman's app, verify it holds the port
 #   agent remove             uninstall the agent
@@ -68,7 +69,7 @@ lease_loop() {  # renew every second while the run lasts; returns when lamp is o
 }
 
 cmd=${1:-}; shift || true
-case "$cmd" in install|start|check|watch|state|sensor|unlock|lock|uv|lease-drop|kill|stop|pull|restore|remove) need_dev ;; esac
+case "$cmd" in install|start|check|watch|state|sensor|unlock|lock|uv|lease-drop|kill|stop|pull|restore|remove|preview) need_dev ;; esac
 case "$cmd" in
   install)
     [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
@@ -125,6 +126,11 @@ case "$cmd" in
     fwd; log "$(line)"
     ;;
   stop) fwd; log "stop: $(post /v1/stop '{"reason":"laptop"}')" ;;
+  preview)
+    p=${1:?page name, cycle or off}
+    if [ "$p" = off ]; then A am start -n $PKG/.MainActivity >/dev/null; else A am start -n $PKG/.MainActivity --es preview "$p" >/dev/null; fi
+    log "screen preview: $p (sample data only; nothing switched on)"
+    ;;
   pull)
     mkdir -p "$RUN/agent_capture"
     adb -s "$SERIAL" pull /sdcard/Android/data/$PKG/files/capture/. "$RUN/agent_capture/" >/dev/null
@@ -140,5 +146,5 @@ case "$cmd" in
     log "restored: ttyS5 held by $(holder | tr '\n' ' ')"
     ;;
   remove) A am force-stop $PKG; adb -s "$SERIAL" uninstall $PKG | tee -a "$LOG" ;;
-  *) sed -n '2,19p' "$0"; exit 1 ;;
+  *) sed -n '2,20p' "$0"; exit 1 ;;
 esac

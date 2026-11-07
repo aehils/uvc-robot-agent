@@ -38,6 +38,9 @@ sealed interface LampState {
 
 data class Decision(val accepted: Boolean, val reasons: List<String>, val requestId: String)
 
+/** Why the last run ended, for the robot's screen. */
+enum class OffKind { TIME_UP, LOST_PHONE, STOPPED, FAULT, PERSON }
+
 data class LampEvent(val at: Long, val what: String, val detail: String)
 
 /**
@@ -49,6 +52,9 @@ class LampController(private val t: Tuning, private val wire: Wire) {
     var state: LampState = LampState.Off; private set
     var session: Session? = null; private set
     var lastOffReason: String? = null; private set
+    var lastOffKind: OffKind? = null; private set
+    /** When a run last ended (not when OFF was last sent). */
+    var lastRunEndedAt: Long? = null; private set
     var leaseAt: Long? = null; private set
     val events = ArrayDeque<LampEvent>()
 
@@ -97,12 +103,13 @@ class LampController(private val t: Tuning, private val wire: Wire) {
     }
 
     /** Lamps off, from anywhere, always. Sends OFF even if we think they're already off. */
-    fun stop(reason: String, now: Long) {
+    fun stop(reason: String, now: Long, kind: OffKind = OffKind.STOPPED) {
         val wasRunning = session != null
         session = null
         leaseAt = null
         state = LampState.Off
         lastOffReason = reason
+        if (wasRunning) { lastOffKind = kind; lastRunEndedAt = now }
         sendOff(now)
         event(now, "off", if (wasRunning) reason else "$reason (already off)")
     }
@@ -117,9 +124,9 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         val s = session ?: return
         val lease = leaseAt
         if (s.source == Source.PHONE && lease != null && now - lease > t.leaseTimeoutMs) {
-            stop("Lost the phone: lamps off", now); return
+            stop("Lost the phone: lamps off", now, OffKind.LOST_PHONE); return
         }
-        faults.firstOrNull { it.hard }?.let { stop(it.text, now); return }
+        faults.firstOrNull { it.hard }?.let { stop(it.text, now, OffKind.FAULT); return }
         val person = Fault.PERSON in faults
         when (val st = state) {
             is LampState.Countdown -> when {
@@ -141,10 +148,10 @@ class LampController(private val t: Tuning, private val wire: Wire) {
                         state = LampState.PersonWait(left, now)
                         event(now, "person", "Movement seen: lamps OFF, ${left / 1000} s left")
                     } else {
-                        stop("Someone moved nearby", now)
+                        stop("Someone moved nearby", now, OffKind.PERSON)
                     }
                 }
-                now >= st.endsAt -> stop("Time up", now)
+                now >= st.endsAt -> stop("Time up", now, OffKind.TIME_UP)
             }
             is LampState.PersonWait -> {
                 val clear = sensorClearForMs ?: 0

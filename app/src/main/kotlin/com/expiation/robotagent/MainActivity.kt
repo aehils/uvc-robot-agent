@@ -28,17 +28,33 @@ import com.expiation.robotagent.core.LampState
 import com.expiation.robotagent.core.LogLine
 import com.expiation.robotagent.core.SensorTracker
 import com.expiation.robotagent.core.Tuning
+import com.expiation.robotagent.core.Samples
+import kotlinx.coroutines.delay
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** R12: the robot's own screen. Readable across a room; STOP always there. */
+/**
+ * R12: the robot's own screen. People around the robot see one full-screen sign
+ * ([Signboard]); the engineering view is behind a 3-second press on the footer.
+ *
+ * Preview, to check signs on the real screen with nothing switched on:
+ *   adb shell am start -n com.expiation.robotagent/.MainActivity --es preview UV_ON   (any Page name, or "cycle")
+ */
 class MainActivity : ComponentActivity() {
+    private val preview = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         startForegroundService(Intent(this, AgentService::class.java))
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { Screen() } }
+        preview.value = intent?.getStringExtra("preview")
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { Root(preview) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        preview.value = intent.getStringExtra("preview")
     }
 
     override fun onResume() {
@@ -50,6 +66,27 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@Composable
+private fun Root(preview: MutableState<String?>) {
+    val st by AgentHub.state.collectAsStateWithLifecycle()
+    var engineering by remember { mutableStateOf(false) }
+    val p = preview.value
+    when {
+        engineering -> Screen(onDone = { engineering = false }, onPreview = { preview.value = "cycle"; engineering = false })
+        p != null -> PreviewBoard(p, onEnd = { preview.value = null })
+        else -> Signboard(st, onStop = { AgentHub.stop("STOP on the robot's screen") }, onEngineering = { engineering = true })
+    }
+}
+
+/** Sample states drawn on the real screen. STOP still sends a real stop. */
+@Composable
+private fun PreviewBoard(which: String, onEnd: () -> Unit) {
+    val pages = Samples.all
+    var i by remember(which) { mutableIntStateOf(pages.indexOfFirst { it.first.name == which }.coerceAtLeast(0)) }
+    if (which == "cycle") LaunchedEffect(Unit) { while (true) { delay(5_000); i = (i + 1) % pages.size } }
+    Signboard(pages[i].second, preview = true, onStop = { AgentHub.stop("STOP on the robot's screen (preview)") }, onEndPreview = onEnd)
+}
+
 private val Bg = Color(0xFF101418)
 private val Panel = Color(0xFF1C232B)
 private val Green = Color(0xFF2E9E5B)
@@ -58,8 +95,9 @@ private val Red = Color(0xFFD03030)
 private val Violet = Color(0xFF7B4DFF)
 private val Dim = Color(0xFF8A96A3)
 
+/** Engineering view: status, log, tests. */
 @Composable
-private fun Screen() {
+private fun Screen(onDone: () -> Unit, onPreview: () -> Unit) {
     val st by AgentHub.state.collectAsStateWithLifecycle()
     var tab by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().background(Bg).padding(12.dp)) {
@@ -79,6 +117,9 @@ private fun Screen() {
                 FilterChip(selected = tab == i, onClick = { tab = i }, label = { Text(name, fontSize = 18.sp) },
                     modifier = Modifier.padding(end = 8.dp))
             }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onPreview, modifier = Modifier.padding(end = 8.dp)) { Text("Preview signs") }
+            Button(onClick = onDone) { Text("Done") }
         }
         Spacer(Modifier.height(8.dp))
         if (tab == 0) StatusTab(st) else LogTab(st)

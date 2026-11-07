@@ -56,7 +56,7 @@ class Agent(
     /** On every opening of the port, including a reopen after a serial failure. */
     fun start(now: Long) {
         lastNow = now
-        if (lamp.session != null) stop("The serial line was reopened", now)
+        if (lamp.session != null) { lamp.stop("The serial line was reopened", now, OffKind.FAULT); afterRun() }
         lamp.start(now)                 // R6: OFF first
         out.send(Cmd.IO_CLOSE_ALL)      // a known IO mode, as Reeman's home screen leaves it
         sensor.disarmed()
@@ -84,7 +84,7 @@ class Agent(
             Msg.Misspose -> lastMissposeAt = now
             Msg.PowerOff -> {
                 powerOffAt = now
-                lamp.stop("Power button pressed", now)
+                lamp.stop("Power button pressed", now, OffKind.FAULT)
             }
             is Msg.Other -> when {
                 text.startsWith("hostname:") -> rosHostname = text.substringAfter(':').trim()
@@ -189,6 +189,8 @@ class Agent(
             lampLeftMs = lamp.remainingMs(now),
             countdownLeftMs = (lamp.state as? LampState.Countdown)?.let { (it.endsAt - now).coerceAtLeast(0) },
             lastOffReason = lamp.lastOffReason,
+            lastOffKind = lamp.lastOffKind,
+            runEndedAgoMs = lamp.lastRunEndedAt?.let { now - it },
             controller = lamp.session?.controller,
             lampsUnlocked = lampsUnlocked,
             sensorMode = sensor.mode,
@@ -227,6 +229,8 @@ data class AgentState(
     val lampLeftMs: Long?,
     val countdownLeftMs: Long?,
     val lastOffReason: String?,
+    val lastOffKind: OffKind? = null,
+    val runEndedAgoMs: Long? = null,
     val controller: String?,
     val lampsUnlocked: Boolean,
     val sensorMode: SensorTracker.Mode,

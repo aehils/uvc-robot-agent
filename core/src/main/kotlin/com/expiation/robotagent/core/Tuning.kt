@@ -23,8 +23,8 @@ data class Tuning(
     val sensorHoldMs: Long = 15_000L,            // R9 all-clear before resuming
     val sensorConfirmMs: Long = 2_000L,          // board answered `05 00` within 0.6 s [TESTED]
     val resumeAfterPerson: Boolean = true,       // R9: full countdown again, then the rest of the time
-    /** Which dome each bit is. UNKNOWN: runbook row 1 maps them. `01` was never seen. */
-    val domeNames: Map<Int, String> = mapOf(0x01 to "bit 01", 0x02 to "bit 02", 0x04 to "bit 04", 0x08 to "bit 08"),
+    /** Which dome each bit is. TESTED 2026-11-06 (runbook row 1, waving at each dome). Left and right as you face the screen. */
+    val domeNames: Map<Int, String> = mapOf(0x01 to "Back", 0x02 to "Right", 0x04 to "Front", 0x08 to "Left"),
 
     // Link health
     val serialSilentMs: Long = 1_000L,           // pose arrives 10/s [TESTED]
@@ -32,11 +32,12 @@ data class Tuning(
     val coreStaleMs: Long = 2_000L,              // core_data 2/s [TESTED]
 
     // core_data{bumper cliff button battery charger} [CODE: SDK example]. At rest: {0 0 1 100 2} [TESTED]
-    /** UNKNOWN which value means the e-stop is pressed. 1 at rest, so anything else is treated as pressed. */
+    /** TESTED 2026-11-06: the third field is 1 released, 0 while the e-stop is pressed. */
     val estopReleasedValue: Int = 1,
     val chargingValues: Set<Int> = setOf(2),     // 2 while docked and charging [TESTED]; other values UNKNOWN
 
-    // Motion, from nav:pose. GUESS: pose jitter while still is not measured yet.
+    // Motion, from nav:pose. TESTED: zero pose change while docked (day-1 and day-2 captures). Thresholds still GUESS.
+    // Releasing the e-stop gave one 1 s MOVING blip (2026-11-06): errs safe, left as is.
     val motionWindowMs: Long = 1_000L,
     val motionMetres: Double = 0.05,
     val motionRadians: Double = 0.05,
