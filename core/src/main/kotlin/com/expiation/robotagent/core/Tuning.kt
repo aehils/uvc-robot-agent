@@ -20,9 +20,13 @@ data class Tuning(
     val leaseTimeoutMs: Long = 5_000L,           // GUESS, tune on real Wi-Fi
 
     // Human sensor (R8, R9). It is a motion sensor that reports on change [TESTED].
-    val sensorHoldMs: Long = 15_000L,            // R9 all-clear before resuming
+    val sensorHoldMs: Long = 15_000L,            // R9: nothing moving this long before the resume warning. GUESS
     val sensorConfirmMs: Long = 2_000L,          // board answered `05 00` within 0.6 s [TESTED]
-    val resumeAfterPerson: Boolean = true,       // R9: full countdown again, then the rest of the time
+    val resumeAfterPerson: Boolean = true,       // R9: false = movement with the lamps on ends the run
+    /** R9: once a countdown has run, the lamps wait until nothing has moved for this long. GUESS, runbook rows 2 and 3 */
+    val countdownQuietMs: Long = 10_000L,
+    /** R9: the short spoken warning before UV resumes after a movement pause. GUESS, runbook rows 2 and 3 */
+    val resumeWarningMs: Long = 10_000L,
     /** Which dome each bit is. TESTED 2026-11-06 (runbook row 1, waving at each dome). Left and right as you face the screen. */
     val domeNames: Map<Int, String> = mapOf(0x01 to "Back", 0x02 to "Right", 0x04 to "Front", 0x08 to "Left"),
 

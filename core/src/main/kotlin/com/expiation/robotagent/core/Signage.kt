@@ -40,9 +40,11 @@ object Signage {
             s.estop == true -> Sign(Page.ESTOP, Level.STOP, null, "EMERGENCY STOP",
                 lines = listOf("UV off · Robot stopped", "Release the button when it is safe"))
             lamp is LampState.PersonWait -> Sign(Page.PAUSED, Level.WARNING, "WARNING", "UV PAUSED",
-                lines = listOf("Movement detected", "Leave the room · a new countdown comes first"),
+                lines = listOf("Movement detected",
+                    if (lamp.warned) "Leave the room · UV starts when nothing moves" else "Leave the room · a spoken warning comes first"),
                 domes = recentDomes(s))
-            lamp is LampState.Countdown -> Sign(Page.COUNTDOWN, Level.WARNING, "WARNING", "UV LIGHT STARTS IN",
+            lamp is LampState.Countdown -> Sign(Page.COUNTDOWN, Level.WARNING, "WARNING",
+                if (lamp.resume) "UV LIGHT RESUMES IN" else "UV LIGHT STARTS IN",
                 clock(s.countdownLeftMs), listOf("Leave the room now", "Close the door"))
             s.moving -> Sign(Page.MOVING, Level.CAUTION, "CAUTION", "ROBOT MOVING", lines = listOf("Keep clear"))
             s.runEndedAgoMs != null && s.runEndedAgoMs < AFTER_RUN_MS -> afterRun(s)
@@ -74,9 +76,34 @@ object Signage {
         return m
     }
 
+    /** Pages a pairing code may cover. Never the warnings, never while UV may be on. */
+    fun canShowPairCode(page: Page) = page in setOf(Page.STARTING, Page.READY, Page.NOT_READY, Page.RUN_DONE, Page.UV_OFF)
+
     fun clock(ms: Long?): String? {
         if (ms == null) return null
         val sec = (ms + 999) / 1000
         return "%d:%02d".format(sec / 60, sec % 60)
+    }
+}
+
+/**
+ * What the robot says aloud (R13), one line per change of lamp state. Wording lives here,
+ * not in the app, so it is tested with the signs.
+ */
+object Say {
+    fun countdown(seconds: Long, resume: Boolean = false) =
+        if (resume) "UV light resumes in $seconds seconds. Leave the room now."
+        else "UV disinfection starts in $seconds seconds. Leave the room now and close the door."
+    const val ON = "Disinfection in progress. UV light. Stay out."
+    const val PERSON = "Movement detected. UV lamps off."
+    const val HELD = "Movement detected. Leave the room. UV light waits until nothing moves."
+    const val OFF = "UV lamps off."
+
+    /** The line for entering [st], or null to stay quiet. [countdownLeftMs] for countdowns. */
+    fun onEnter(st: LampState, countdownLeftMs: Long?, wasRunning: Boolean): String? = when (st) {
+        is LampState.Countdown -> countdown(((countdownLeftMs ?: 0) + 999) / 1000, st.resume)
+        is LampState.On -> ON
+        is LampState.PersonWait -> if (st.warned) HELD else PERSON
+        LampState.Off -> if (wasRunning) OFF else null
     }
 }

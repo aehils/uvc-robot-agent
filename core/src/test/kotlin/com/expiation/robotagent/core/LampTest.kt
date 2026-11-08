@@ -77,9 +77,53 @@ class LampTest {
         assertEquals("Lost the phone: lamps off", s.agent.lamp.lastOffReason)
     }
 
-    @Test fun movementPausesThenFullCountdownBeforeResuming() {
-        val t = Tuning(sensorHoldMs = 15_000)
-        val s = Sim(t).started()
+    // ---- R9 movement rules (decided 2026-11-07) ----
+
+    /** Runs [ms] and records every lamp state seen, to check what never happened. */
+    private fun Sim.watch(ms: Long, seen: MutableList<LampState>) = run(ms) { seen += agent.lamp.state }
+
+    @Test fun movementEarlyInTheCountdownRestartsNothing() {
+        val s = Sim().started()
+        assertTrue(s.lamp(ms = 60_000, countdown = 15_000).accepted)
+        s.boardAnswersSensor()
+        val seen = ArrayList<LampState>()
+        s.watch(3_000, seen)
+        s.sensor(0x04); s.watch(100, seen); s.sensor(0x00)
+        s.watch(11_800, seen)
+        assertEquals(0, s.count(Cmd.LAMP_ON))
+        s.watch(200, seen)
+        assertEquals("on when the countdown has run: 12 s quiet by then", 1, s.count(Cmd.LAMP_ON))
+        assertTrue("never paused, never a second countdown", seen.none { it is LampState.PersonWait })
+        assertEquals(1, seen.filterIsInstance<LampState.Countdown>().distinct().size)
+    }
+
+    @Test fun movementLateInTheCountdownHoldsTheLampsPastIt() {
+        val s = Sim().started()
+        val t0 = s.now
+        assertTrue(s.lamp(ms = 60_000, countdown = 15_000).accepted)
+        s.boardAnswersSensor()
+        s.run(12_000)
+        s.sensor(0x02); s.run(100); s.sensor(0x00)
+        s.run(2_900)  // countdown has run, but only 3 s quiet
+        val held = s.agent.lamp.state
+        assertTrue("held past the countdown: $held", held is LampState.PersonWait && held.warned)
+        val st = s.agent.snapshot(s.now, 0)
+        assertEquals("the phone sees paused_person", "paused_person", st.lampWord)
+        assertEquals("no lamp time used", 60_000L, st.lampLeftMs)
+        assertEquals(Page.PAUSED, Signage.of(st).page)
+        s.run(6_900)
+        assertEquals(0, s.count(Cmd.LAMP_ON))
+        s.run(200)
+        assertEquals("on 10 s after the last movement, no new countdown", 1, s.count(Cmd.LAMP_ON))
+        assertEquals(22_000.0, (s.sent.first { it.second == Cmd.LAMP_ON }.first - t0).toDouble(), 150.0)
+        val offs = s.count(Cmd.LAMP_OFF)
+        s.run(5_000)
+        assertTrue("an old movement doesn't switch them straight back off", s.agent.lamp.state is LampState.On)
+        assertEquals(offs, s.count(Cmd.LAMP_OFF))
+    }
+
+    @Test fun movementWithLampsOnThenShortWarningThenTheRest() {
+        val s = Sim(Tuning(sensorHoldMs = 15_000, resumeWarningMs = 10_000)).started()
         assertTrue(s.lamp(ms = 60_000, countdown = 10_000).accepted)
         s.boardAnswersSensor()
         s.run(10_100)
@@ -87,29 +131,127 @@ class LampTest {
         s.run(5_000)
         val before = s.count(Cmd.LAMP_OFF)
         s.sensor(0x04); s.run(100)
-        assertTrue(s.agent.lamp.state is LampState.PersonWait)
+        val paused = s.agent.lamp.state
+        assertTrue("paused, not held: $paused", paused is LampState.PersonWait && !paused.warned)
         assertTrue("OFF sent at once", s.count(Cmd.LAMP_OFF) > before)
         s.sensor(0x00)
-        s.run(14_000)
+        s.run(14_800)
         assertTrue("still waiting inside the hold time", s.agent.lamp.state is LampState.PersonWait)
-        s.run(1_500)
-        assertTrue("full countdown again", s.agent.lamp.state is LampState.Countdown)
-        s.run(9_000)
+        s.run(300)
+        val warning = s.agent.lamp.state
+        assertTrue("a resume warning: $warning", warning is LampState.Countdown && warning.resume)
+        val st = s.agent.snapshot(s.now, 0)
+        assertEquals("shown as a countdown on the wire", "countdown", st.lampWord)
+        assertTrue("countdownMs is the warning, not the 10 s session countdown by chance: ${st.countdownLeftMs}",
+            st.countdownLeftMs!! in 9_500..10_000)
+        assertEquals("UV LIGHT RESUMES IN", Signage.of(st).title)
+        s.run(9_500)
         assertEquals(1, s.count(Cmd.LAMP_ON))
-        s.run(1_500)
+        s.run(600)
         assertEquals("lamps back on for the rest", 2, s.count(Cmd.LAMP_ON))
         val left = s.agent.lamp.remainingMs(s.now)!!
-        assertTrue("about 54 s left (5 s already used), not a fresh 60: $left", left in 52_000..56_000)
+        assertTrue("about 55 s left (5 s already used), not a fresh 60: $left", left in 53_000..56_000)
     }
 
-    @Test fun personDuringCountdownWaits() {
+    @Test fun resumeWarningUsesItsOwnLengthNotTheSessionCountdown() {
+        val s = Sim(Tuning(resumeWarningMs = 6_000)).started()
+        s.lamp(ms = 60_000, countdown = 20_000); s.boardAnswersSensor(); s.run(20_100)
+        s.sensor(0x01); s.run(100); s.sensor(0x00)
+        s.run(15_100)
+        assertTrue(s.agent.lamp.state is LampState.Countdown)
+        assertTrue(s.agent.snapshot(s.now, 0).countdownLeftMs!! <= 6_000)
+    }
+
+    @Test fun movementDuringTheWarningHoldsItWithoutRestarting() {
         val s = Sim().started()
-        assertTrue(s.lamp(countdown = 10_000).accepted)
-        s.boardAnswersSensor()
-        s.run(3_000)
-        s.sensor(0x02); s.run(100); s.sensor(0x00)
+        s.lamp(ms = 60_000, countdown = 10_000); s.boardAnswersSensor(); s.run(10_100)
+        s.sensor(0x08); s.run(100); s.sensor(0x00)
+        s.run(15_100)
+        assertTrue((s.agent.lamp.state as LampState.Countdown).resume)
+        val seen = ArrayList<LampState>()
+        s.watch(8_000, seen)
+        s.sensor(0x02); s.watch(100, seen); s.sensor(0x00)
+        s.watch(2_000, seen)  // the warning has run, 2 s after the movement
+        val held = s.agent.lamp.state
+        assertTrue("held: $held", held is LampState.PersonWait && held.warned && held.resume)
+        assertEquals("the warning never started again", 1, seen.filterIsInstance<LampState.Countdown>().distinct().size)
+        assertEquals("PAUSED", Signage.of(s.agent.snapshot(s.now, 0)).page.name)
+        s.watch(7_800, seen)
+        assertEquals(1, s.count(Cmd.LAMP_ON))
+        s.watch(300, seen)
+        assertEquals("on 10 s after the movement", 2, s.count(Cmd.LAMP_ON))
+    }
+
+    @Test fun resumeAfterPersonFalseEndsTheRunOnMovement() {
+        val s = Sim(Tuning(resumeAfterPerson = false)).started()
+        s.lamp(ms = 60_000, countdown = 15_000); s.boardAnswersSensor()
         s.run(12_000)
-        assertEquals("not on: waiting for 15 s clear, then a new countdown", 0, s.count(Cmd.LAMP_ON))
+        s.sensor(0x04); s.run(100); s.sensor(0x00)
+        s.run(3_000)
+        assertTrue("movement in the countdown still only holds", s.agent.lamp.state is LampState.PersonWait)
+        s.run(8_000)
+        assertTrue(s.agent.lamp.state is LampState.On)
+        s.sensor(0x04); s.run(100)
+        assertNull(s.agent.lamp.session)
+        assertEquals(OffKind.PERSON, s.agent.lamp.lastOffKind)
+        assertEquals("Someone moved nearby", s.agent.lamp.lastOffReason)
+    }
+
+    @Test fun sensorIsOnOnlyFromTheCountdownToTheEndOfTheRun() {
+        val s = Sim().started()
+        s.clearSent()
+        s.run(5_000)
+        assertEquals("idle: sensor off", 0, s.count(Cmd.IO_HUMAN_SENSOR))
+        assertEquals(SensorTracker.Mode.OFF, s.agent.sensor.mode)
+        s.core = "core_data{0 0 0 100 2}"; s.run(500)
+        assertFalse(s.lamp(id = "refused").accepted)
+        assertEquals("a refused run doesn't arm it", 0, s.count(Cmd.IO_HUMAN_SENSOR))
+        s.core = "core_data{0 0 1 100 2}"; s.run(500)
+        assertTrue(s.lamp(ms = 20_000, countdown = 10_000).accepted)
+        assertEquals("armed with the countdown", Cmd.IO_HUMAN_SENSOR, s.cmds().last())
+        s.boardAnswersSensor()
+        s.run(12_000)
+        s.sensor(0x04); s.run(100); s.sensor(0x00)
+        s.run(5_000)
+        assertTrue(s.agent.lamp.state is LampState.PersonWait)
+        assertEquals("not switched off mid-run", 0, s.count(Cmd.IO_CLOSE_ALL))
+        assertEquals(SensorTracker.Mode.ON, s.agent.sensor.mode)
+        s.agent.stop("test", s.now)
+        assertEquals("back to mode 0 when the run ends", 1, s.count(Cmd.IO_CLOSE_ALL))
+        assertEquals(SensorTracker.Mode.OFF, s.agent.sensor.mode)
+        assertEquals(1, s.count(Cmd.IO_HUMAN_SENSOR))
+    }
+
+    // ---- lastOffReason ----
+
+    @Test fun lateOffKeepsWhyTheRunEnded() {
+        val s = Sim().started()
+        s.lamp(ms = 5_000, countdown = 5_000); s.boardAnswersSensor(); s.run(11_000)
+        assertEquals("Time up", s.agent.lamp.lastOffReason)
+        val endedAt = s.agent.lamp.lastRunEndedAt
+        s.agent.stop("Stopped from a phone: done", s.now)
+        assertEquals("the phone's late OFF doesn't hide it", "Time up", s.agent.lamp.lastOffReason)
+        assertEquals(OffKind.TIME_UP, s.agent.lamp.lastOffKind)
+        assertEquals(endedAt, s.agent.lamp.lastRunEndedAt)
+        assertTrue(s.agent.lamp.events.last().detail.endsWith("(already off)"))
+        assertEquals("OFF still sent", Cmd.LAMP_OFF, s.sent.last().second)
+    }
+
+    @Test fun lateOffKeepsLostThePhone() {
+        val s = Sim().started()
+        s.lamp(source = Source.PHONE, phone = "p1", countdown = 5_000); s.boardAnswersSensor()
+        s.run(7_000)
+        assertEquals("Lost the phone: lamps off", s.agent.lamp.lastOffReason)
+        s.agent.stop("Stopped from a phone: no reason given", s.now)
+        assertEquals("Lost the phone: lamps off", s.agent.lamp.lastOffReason)
+        assertEquals(OffKind.LOST_PHONE, s.agent.lamp.lastOffKind)
+    }
+
+    @Test fun offWithNoRunEverLeavesNoReason() {
+        val s = Sim().started()
+        s.agent.stop("STOP on the robot's screen", s.now)
+        assertNull(s.agent.lamp.lastOffReason)
+        assertNull(s.agent.lamp.lastOffKind)
     }
 
     @Test fun hardFaultsEndTheRun() {

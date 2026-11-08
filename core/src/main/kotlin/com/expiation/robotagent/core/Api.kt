@@ -11,8 +11,9 @@ import java.util.concurrent.Executors
 data class Reply(val code: Int, val json: String)
 
 /**
- * The phone link (section 6), HTTP only for now. Stopping never needs anything.
- * Pairing and tokens are Phase 3 (R30); until then ON is guarded by the lamp lock.
+ * The phone link (section 6): HTTP calls, plus `WS /v1/stream` in [MiniHttp]. Stopping
+ * never needs anything. Tokens (from `POST /v1/pair`) are checked only while
+ * [Pairing.required]; until the phone supports them, ON is guarded by the lamp lock alone.
  *
  * [onAgent] runs a block on the agent thread and returns its result.
  * [now] is monotonic ms, [wall] is ms since 1970 for the phone.
@@ -22,10 +23,26 @@ class Api(
     private val now: () -> Long,
     private val wall: () -> Long,
     private val version: String,
+    val pairing: Pairing = Pairing.off(now),
 ) {
-    fun handle(method: String, path: String, body: String): Reply = when ("$method ${path.substringBefore('?')}") {
+    fun handle(method: String, path: String, body: String, token: String? = null): Reply {
+        val call = "$method ${path.substringBefore('?')}"
+        if (call in NEEDS_TOKEN && !pairing.allows(token)) return Reply(401, Json.obj("ok" to false, "reasons" to listOf(PAIR_FIRST)))
+        return route(call, body)
+    }
+
+    /** A text message on the stream. Only `{"lease":"<controller>", "token"?}` means anything. */
+    fun streamMessage(text: String, upgradeToken: String?): String? {
+        val controller = Json.field(text, "lease") ?: return Json.obj("ok" to false, "reasons" to listOf("unknown message"))
+        val r = handle("POST", "/v1/lease", Json.obj("controller" to controller), Json.field(text, "token") ?: upgradeToken)
+        val reasons = if (r.code == 401) listOf(PAIR_FIRST) else if (r.code != 200) listOf("Not this phone's run, or no run") else emptyList()
+        return Json.obj("lease" to controller, "ok" to (r.code == 200), "reasons" to reasons)
+    }
+
+    private fun route(call: String, body: String): Reply = when (call) {
         "GET /v1/info" -> onAgent { a ->
-            Reply(200, Json.obj("api" to 1, "agent" to version, "host" to a.rosHostname, "lampsUnlocked" to a.lampsUnlocked))
+            Reply(200, Json.obj("api" to 1, "agent" to version, "host" to a.rosHostname, "lampsUnlocked" to a.lampsUnlocked,
+                "pairingRequired" to pairing.required()))
         }
         "GET /v1/state" -> onAgent { a -> Reply(200, a.snapshot(now(), wall()).toJson()) }
         "POST /v1/stop", "POST /v1/lamp/off" -> onAgent { a ->
@@ -56,14 +73,51 @@ class Api(
             val on = Json.field(body, "on") == "true"
             onAgent { a -> a.setSensorManual(on, now()); Reply(200, Json.obj("ok" to true, "on" to on)) }
         }
+        // {} puts a code on the robot's screen; {code} trades it for a token.
+        "POST /v1/pair" -> {
+            val code = Json.field(body, "code")
+            if (code != null) {
+                val token = pairing.pair(code)
+                if (token != null) Reply(200, Json.obj("ok" to true, "token" to token))
+                else Reply(403, Json.obj("ok" to false, "reasons" to listOf("Wrong or expired code")))
+            } else {
+                val busy = onAgent { a -> Reply(if (a.lamp.session != null) 409 else 200, "{}") }.code != 200
+                if (busy) Reply(409, Json.obj("ok" to false, "reasons" to listOf("Pair when the robot isn't running UV")))
+                else when (val ask = pairing.ask()) {
+                    is Pairing.Ask.Showing -> Reply(200, Json.obj("ok" to true, "showing" to true, "forMs" to ask.leftMs))
+                    is Pairing.Ask.LockedOut -> Reply(429, Json.obj("ok" to false,
+                        "reasons" to listOf("Too many wrong codes: try again in ${(ask.leftMs + 999) / 1000} s")))
+                }
+            }
+        }
         else -> Reply(404, Json.obj("ok" to false, "reasons" to listOf("no such call")))
+    }
+
+    companion object {
+        /** Section 6: tokens for these, and never for STOP, OFF, pairing or reading state. */
+        val NEEDS_TOKEN = setOf("POST /v1/lamp/on", "POST /v1/lease", "POST /v1/sensor", "POST /v1/settings")
+        const val PAIR_FIRST = "Pair this phone with the robot first"
     }
 }
 
-/** A small HTTP/1.1 server: one request per connection, JSON in and out, local addresses only. */
+data class Request(val method: String, val path: String, val headers: Map<String, String>, val body: String) {
+    fun header(name: String) = headers[name.lowercase()]
+    /** `Authorization: Bearer <token>`. */
+    val token: String? get() = header("authorization")?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }?.substring(7)?.trim()
+    val isUpgrade: Boolean get() = header("upgrade")?.equals("websocket", ignoreCase = true) == true
+}
+
+/**
+ * A small HTTP/1.1 server: one request per connection, JSON in and out, local addresses only.
+ * `GET /v1/stream` with a WebSocket upgrade hands the connection to [StreamHub] instead.
+ */
 class MiniHttp(private val port: Int, private val api: Api) {
     private var server: ServerSocket? = null
     private val pool = Executors.newFixedThreadPool(4)
+    val stream = StreamHub(
+        state = { api.handle("GET", "/v1/state", "").json },
+        onMessage = { text, token -> api.streamMessage(text, token) },
+    )
 
     fun start(): Int {
         val s = ServerSocket(port)
@@ -79,28 +133,58 @@ class MiniHttp(private val port: Int, private val api: Api) {
 
     fun stop() {
         server?.close()
+        stream.stop()
         pool.shutdownNow()
     }
 
-    private fun serve(c: Socket) = c.use {
-        it.soTimeout = 3_000
-        val reply = try {
-            if (!isLocal(it.inetAddress)) Reply(403, Json.obj("ok" to false, "reasons" to listOf("local network only")))
-            else {
-                val req = read(BufferedInputStream(it.getInputStream()))
-                if (req == null) Reply(400, Json.obj("ok" to false)) else api.handle(req.first, req.second, req.third)
+    private fun serve(c: Socket) {
+        var adopted = false
+        try {
+            c.soTimeout = 3_000
+            val input = BufferedInputStream(c.getInputStream())
+            val reply = try {
+                if (!isLocal(c.inetAddress)) Reply(403, Json.obj("ok" to false, "reasons" to listOf("local network only")))
+                else {
+                    val req = readRequest(input)
+                    when {
+                        req == null -> Reply(400, Json.obj("ok" to false))
+                        req.path.substringBefore('?') == STREAM -> upgrade(c, input, req).also { adopted = it == null } ?: return
+                        else -> api.handle(req.method, req.path, req.body, req.token)
+                    }
+                }
+            } catch (e: Exception) {
+                Reply(500, Json.obj("ok" to false, "reasons" to listOf(e.javaClass.simpleName)))
             }
-        } catch (e: Exception) {
-            Reply(500, Json.obj("ok" to false, "reasons" to listOf(e.javaClass.simpleName)))
+            write(c.getOutputStream(), reply)
+        } catch (_: Exception) {
+        } finally {
+            if (!adopted) runCatching { c.close() }
         }
-        write(it.getOutputStream(), reply)
+    }
+
+    /** Null when the socket now belongs to the stream; otherwise the refusal to send. */
+    private fun upgrade(c: Socket, input: java.io.InputStream, req: Request): Reply? {
+        val key = req.header("sec-websocket-key")
+        if (req.method != "GET" || !req.isUpgrade || key.isNullOrBlank() || req.header("sec-websocket-version") != "13")
+            return Reply(426, Json.obj("ok" to false, "reasons" to listOf("$STREAM is a WebSocket (version 13)")))
+        if (stream.count >= stream.maxWatchers) return Reply(503, Json.obj("ok" to false, "reasons" to listOf("too many watchers")))
+        val out = c.getOutputStream()
+        out.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+            "Sec-WebSocket-Accept: ${WsFrame.accept(key)}\r\n\r\n").toByteArray())
+        out.flush()
+        return if (stream.adopt(c, input, req.token)) null else Reply(503, "{}").also { runCatching { c.close() } }
     }
 
     companion object {
+        const val STREAM = "/v1/stream"
+
         fun isLocal(a: InetAddress) = a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress
 
         /** Returns method, path, body; null if malformed or too big. */
-        fun read(input: InputStream): Triple<String, String, String>? {
+        fun read(input: InputStream): Triple<String, String, String>? = readRequest(input)?.let { Triple(it.method, it.path, it.body) }
+
+        /** Null if malformed or too big. Reads exactly the request, nothing after it. */
+        fun readRequest(input: InputStream): Request? {
             val head = StringBuilder()
             while (!head.endsWith("\r\n\r\n")) {
                 val b = input.read()
@@ -110,8 +194,9 @@ class MiniHttp(private val port: Int, private val api: Api) {
             val lines = head.split("\r\n")
             val parts = lines[0].split(' ')
             if (parts.size < 2) return null
-            val length = lines.drop(1).firstOrNull { it.startsWith("content-length:", ignoreCase = true) }
-                ?.substringAfter(':')?.trim()?.toIntOrNull() ?: 0
+            val headers = lines.drop(1).filter { ':' in it }
+                .associate { it.substringBefore(':').trim().lowercase() to it.substringAfter(':').trim() }
+            val length = headers["content-length"]?.toIntOrNull() ?: 0
             if (length !in 0..8_192) return null
             val body = ByteArray(length)
             var got = 0
@@ -120,12 +205,15 @@ class MiniHttp(private val port: Int, private val api: Api) {
                 if (r < 0) return null
                 got += r
             }
-            return Triple(parts[0].uppercase(), parts[1], String(body, Charsets.UTF_8))
+            return Request(parts[0].uppercase(), parts[1], headers, String(body, Charsets.UTF_8))
         }
+
+        private val STATUS = mapOf(200 to "OK", 400 to "Bad Request", 401 to "Unauthorized", 403 to "Forbidden", 404 to "Not Found",
+            409 to "Conflict", 426 to "Upgrade Required", 429 to "Too Many Requests", 503 to "Service Unavailable")
 
         fun write(out: OutputStream, r: Reply) {
             val body = r.json.toByteArray(Charsets.UTF_8)
-            val status = mapOf(200 to "OK", 400 to "Bad Request", 403 to "Forbidden", 404 to "Not Found", 409 to "Conflict").getOrDefault(r.code, "Error")
+            val status = STATUS.getOrDefault(r.code, "Error")
             out.write(("HTTP/1.1 ${r.code} $status\r\nContent-Type: application/json\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n").toByteArray())
             out.write(body)
             out.flush()

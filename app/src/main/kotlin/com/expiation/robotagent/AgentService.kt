@@ -17,10 +17,13 @@ import com.expiation.robotagent.core.Agent
 import com.expiation.robotagent.core.AgentState
 import com.expiation.robotagent.core.Api
 import com.expiation.robotagent.core.Cmd
+import com.expiation.robotagent.core.FileTokenStore
 import com.expiation.robotagent.core.LampState
 import com.expiation.robotagent.core.LogLine
 import com.expiation.robotagent.core.MiniHttp
+import com.expiation.robotagent.core.Pairing
 import com.expiation.robotagent.core.Reply
+import com.expiation.robotagent.core.Say
 import com.expiation.robotagent.core.Source
 import com.expiation.robotagent.core.Tuning
 import java.io.File
@@ -39,11 +42,18 @@ object AgentHub {
     val link = MutableStateFlow("starting")
     val portCheck = MutableStateFlow("not checked")
     val voiceStatus = MutableStateFlow("starting")
+    /** The pairing code to draw on the robot's screen, or null. Never sent to phones. */
+    val pairCode = MutableStateFlow<String?>(null)
+    /** "required · 2 phones" for the engineering view. */
+    val pairingStatus = MutableStateFlow("")
     @Volatile internal var service: AgentService? = null
 
     fun stop(reason: String) = service?.post { it.stop(reason, SystemClock.elapsedRealtime()) }
     fun sensor(on: Boolean) = service?.post { it.setSensorManual(on, SystemClock.elapsedRealtime()) }
     fun speakTest() = service?.voice?.speak("This is the robot agent speaking. Voice test.")
+    /** Engineering view: show a code on the screen for a phone to pair with. */
+    fun showPairCode() = service?.pairing?.let { p -> Thread { p.ask() }.start() }
+    fun forgetPhones() = service?.pairing?.clear()
     fun screenLamp(seconds: Int) = service?.post {
         it.requestLamp(seconds * 1000L, 15_000, Source.SCREEN, null, UUID.randomUUID().toString(), SystemClock.elapsedRealtime())
     }
@@ -59,6 +69,7 @@ class AgentService : Service() {
     private lateinit var agent: Agent
     private lateinit var link: SerialLink
     private var http: MiniHttp? = null
+    internal lateinit var pairing: Pairing
     private var nsd: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
     internal var voice: Voice? = null
@@ -83,6 +94,8 @@ class AgentService : Service() {
             onStatus = { AgentHub.link.value = it },
         )
         link.start()
+        pairing = Pairing(FileTokenStore(File(filesDir, "paired_tokens")), required = { RequirePairing.isOn(this) },
+            now = { SystemClock.elapsedRealtime() })
         voice = Voice(this) { AgentHub.voiceStatus.value = it }
         handler.post(tick)
         startHttp()
@@ -119,6 +132,9 @@ class AgentService : Service() {
                     lastBeat = now
                 }
                 AgentHub.state.value = agent.snapshot(now, System.currentTimeMillis())
+                AgentHub.pairCode.value = pairing.shownCode()
+                if (now - lastLogPush > 500) AgentHub.pairingStatus.value =
+                    (if (pairing.required()) "required" else "not required") + " · ${pairing.paired()} phone" + (if (pairing.paired() == 1) "" else "s")
                 if (now - lastLogPush > 500) { AgentHub.log.value = agent.logLines(); lastLogPush = now }
             } catch (e: Throwable) {
                 Log.e(TAG, "tick failed", e)
@@ -128,20 +144,17 @@ class AgentService : Service() {
         }
     }
 
-    /** R13: warnings follow the lamp state. Wording kept in one place, in [Voice]. */
+    /** R13: warnings follow the lamp state. Wording kept in one place, `Say` in core. */
     private fun speakOnChange(now: Long) {
         val st = agent.lamp.state
         val v = voice ?: return
         if (st.javaClass != lastLampClass) {
-            when (st) {
-                is LampState.Countdown -> v.speak(Voice.countdown((st.endsAt - now) / 1000))
-                is LampState.On -> { v.speak(Voice.ON); lastSpokeOnAt = now }
-                is LampState.PersonWait -> v.speak(Voice.PERSON)
-                LampState.Off -> if (lastLampClass != null) v.speak(Voice.OFF)
-            }
+            val left = (st as? LampState.Countdown)?.let { it.endsAt - now }
+            Say.onEnter(st, left, wasRunning = lastLampClass != null)?.let { v.speak(it) }
+            if (st is LampState.On) lastSpokeOnAt = now
             lastLampClass = st.javaClass
         } else if (st is LampState.On && now - lastSpokeOnAt > 30_000) {
-            v.speak(Voice.ON); lastSpokeOnAt = now
+            v.speak(Say.ON); lastSpokeOnAt = now
         }
     }
 
@@ -162,6 +175,7 @@ class AgentService : Service() {
             now = { SystemClock.elapsedRealtime() },
             wall = { System.currentTimeMillis() },
             version = BuildConfig.VERSION_NAME,
+            pairing = pairing,
         )
         try {
             http = MiniHttp(HTTP_PORT, api).also { it.start() }
@@ -259,6 +273,17 @@ object Unlock {
     fun file(c: Context) = File(c.filesDir, "lamps_unlocked")
     fun isUnlocked(c: Context) = file(c).exists()
     fun clear(c: Context) { file(c).delete() }
+}
+
+/**
+ * Tokens are checked only while this file exists, until the phone supports them (brief B).
+ * Unlike the lamp unlock it survives a reboot: it's the safer setting.
+ *   on:  adb -s <serial> shell run-as com.expiation.robotagent touch files/require_pairing
+ *   off: adb -s <serial> shell run-as com.expiation.robotagent rm files/require_pairing
+ */
+object RequirePairing {
+    fun file(c: Context) = File(c.filesDir, "require_pairing")
+    fun isOn(c: Context) = file(c).exists()
 }
 
 /** Main process → guardian: "I'm alive" every 500 ms, and whether lamps could be lit. */

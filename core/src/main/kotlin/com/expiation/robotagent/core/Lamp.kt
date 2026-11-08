@@ -30,10 +30,21 @@ data class Session(
 
 sealed interface LampState {
     data object Off : LampState
-    data class Countdown(val endsAt: Long, val lampMsLeft: Long) : LampState
+    /**
+     * Lamps off, warning people. [resume] = the short warning before UV comes back after a
+     * movement pause, not the first countdown. Both look the same on the wire ("countdown").
+     * Movement during it holds the lamps back once it has run; it never restarts it (R9).
+     */
+    data class Countdown(val endsAt: Long, val lampMsLeft: Long, val resume: Boolean = false, val since: Long = endsAt) : LampState
     data class On(val since: Long, val endsAt: Long) : LampState
-    /** Lamps off because something moved; resumes with a full countdown after the all-clear. */
-    data class PersonWait(val lampMsLeft: Long, val since: Long) : LampState
+    /**
+     * Lamps off because something moved ("paused_person" on the wire). Two kinds:
+     * - [warned] false: movement with the lamps on. After [Tuning.sensorHoldMs] clear, a
+     *   short warning ([Tuning.resumeWarningMs]), then the rest of the time.
+     * - [warned] true: the countdown or warning has run, but something moved during it. The
+     *   lamps come on as soon as nothing has moved for [Tuning.countdownQuietMs]. No new warning.
+     */
+    data class PersonWait(val lampMsLeft: Long, val since: Long, val warned: Boolean = false, val resume: Boolean = false) : LampState
 }
 
 data class Decision(val accepted: Boolean, val reasons: List<String>, val requestId: String)
@@ -89,7 +100,7 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         }
         session = Session(requestId, source, controller, lampMs, countdownMs, now)
         leaseAt = now
-        state = LampState.Countdown(now + countdownMs, lampMs)
+        state = LampState.Countdown(now + countdownMs, lampMs, since = now)
         event(now, "countdown", "${lampMs / 1000} s of UV after ${countdownMs / 1000} s, from ${source.name.lowercase()}")
         return d
     }
@@ -108,12 +119,19 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         session = null
         leaseAt = null
         state = LampState.Off
-        lastOffReason = reason
-        if (wasRunning) { lastOffKind = kind; lastRunEndedAt = now }
+        // Only a run's end says why the lamps went off: a late OFF from a phone after
+        // "Time up" or "Lost the phone" mustn't hide the real reason.
+        if (wasRunning) { lastOffReason = reason; lastOffKind = kind; lastRunEndedAt = now }
         sendOff(now)
         event(now, "off", if (wasRunning) reason else "$reason (already off)")
     }
 
+    /**
+     * [sensorClearForMs] is how long nothing has moved, counted from when the sensor came on
+     * (null when it isn't on). Movement *during* a phase is "clear for less than the phase
+     * has lasted". The sensor's own person flag can't be used for that: it stays set for
+     * [Tuning.sensorHoldMs] after the last movement, longer than [Tuning.countdownQuietMs].
+     */
     fun tick(now: Long, faults: List<Fault>, sensorClearForMs: Long?) {
         if (offLeft > 0 && now >= nextOffAt) {
             wire.send(Cmd.LAMP_OFF)
@@ -128,20 +146,23 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         }
         faults.firstOrNull { it.hard }?.let { stop(it.text, now, OffKind.FAULT); return }
         val person = Fault.PERSON in faults
+        val clear = sensorClearForMs
+        fun movedSince(t0: Long) = clear == null || clear < now - t0
         when (val st = state) {
             is LampState.Countdown -> when {
-                person -> {
-                    state = LampState.PersonWait(st.lampMsLeft, now)
-                    event(now, "person", "Movement during the countdown: waiting for the all-clear")
-                }
-                now >= st.endsAt -> {
-                    wire.send(Cmd.LAMP_ON)
-                    state = LampState.On(now, now + st.lampMsLeft)
-                    event(now, "on", "Lamps ON for ${st.lampMsLeft / 1000} s")
+                now < st.endsAt -> {}
+                clear == null -> {} // sensor not on: never light; a silent sensor becomes a fault
+                // The countdown has run. Nothing moved during it: lamps on. Otherwise hold
+                // them back until it has been quiet long enough.
+                !movedSince(st.since) || clear >= t.countdownQuietMs -> lampsOn(now, st.lampMsLeft)
+                else -> {
+                    state = LampState.PersonWait(st.lampMsLeft, now, warned = true, resume = st.resume)
+                    event(now, "person", "Movement during the ${if (st.resume) "warning" else "countdown"}: lamps wait for ${t.countdownQuietMs / 1000} s with nothing moving")
                 }
             }
             is LampState.On -> when {
-                person -> {
+                // Only movement since the lamps came on: an earlier one was already waited out.
+                person && movedSince(st.since) -> {
                     sendOff(now)
                     val left = (st.endsAt - now).coerceAtLeast(0)
                     if (t.resumeAfterPerson) {
@@ -153,15 +174,21 @@ class LampController(private val t: Tuning, private val wire: Wire) {
                 }
                 now >= st.endsAt -> stop("Time up", now, OffKind.TIME_UP)
             }
-            is LampState.PersonWait -> {
-                val clear = sensorClearForMs ?: 0
-                if (!person && clear >= t.sensorHoldMs) {
-                    state = LampState.Countdown(now + s.countdownMs, st.lampMsLeft)
-                    event(now, "countdown", "All clear for ${clear / 1000} s: full countdown again")
+            is LampState.PersonWait -> when {
+                st.warned -> if (clear != null && clear >= t.countdownQuietMs) lampsOn(now, st.lampMsLeft)
+                !person && clear != null && clear >= t.sensorHoldMs -> {
+                    state = LampState.Countdown(now + t.resumeWarningMs, st.lampMsLeft, resume = true, since = now)
+                    event(now, "countdown", "Nothing moved for ${clear / 1000} s: UV resumes in ${t.resumeWarningMs / 1000} s")
                 }
             }
             LampState.Off -> {}
         }
+    }
+
+    private fun lampsOn(now: Long, ms: Long) {
+        wire.send(Cmd.LAMP_ON)
+        state = LampState.On(now, now + ms)
+        event(now, "on", "Lamps ON for ${ms / 1000} s")
     }
 
     /** For the guardian: could the lamps be lit right now? Errs on yes. */

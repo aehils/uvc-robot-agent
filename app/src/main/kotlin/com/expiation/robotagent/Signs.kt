@@ -72,6 +72,7 @@ private val LocalU = staticCompositionLocalOf { 1f }
 fun Signboard(
     state: AgentState?,
     sign: Sign = Signage.of(state),
+    pairCode: String? = null,
     preview: Boolean = false,
     onStop: () -> Unit = {},
     onEngineering: () -> Unit = {},
@@ -85,6 +86,8 @@ fun Signboard(
                 Box(Modifier.weight(1f).fillMaxWidth()) { Body(sign, state) }
                 BottomBar(state, sign, onStop, onEngineering)
             }
+            // Over the body only: the bottom bar, and STOP, stay uncovered.
+            if (pairCode != null && Signage.canShowPairCode(sign.page)) PairCodeOverlay(pairCode)
             if (preview) {
                 Text("PREVIEW", color = SignColors.Black, fontSize = t(20), fontWeight = FontWeight.Black,
                     modifier = Modifier.align(Alignment.TopEnd).padding(u(10))
@@ -161,6 +164,17 @@ private fun Body(sign: Sign, state: AgentState?) {
                     lineHeight = t(if (first && sign.page == Page.UV_ON) 76 else if (first) 50 else 36), maxLines = 2)
             }
         }
+    }
+}
+
+/** The pairing code, big enough to read from the phone's distance. */
+@Composable
+private fun BoxScope.PairCodeOverlay(code: String) {
+    Column(Modifier.align(Alignment.TopCenter).padding(top = u(40)).background(SignColors.White, RoundedCornerShape(u(18)))
+        .padding(horizontal = u(48), vertical = u(20)), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("PAIRING CODE", color = SignColors.Ink, fontSize = t(30), fontWeight = FontWeight.Bold, letterSpacing = t(3))
+        Text(code.chunked(3).joinToString(" "), color = SignColors.Black, fontSize = t(120), fontWeight = FontWeight.Black,
+            style = TextStyle(fontFeatureSettings = "tnum"), lineHeight = t(124), maxLines = 1)
     }
 }
 

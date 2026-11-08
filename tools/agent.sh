@@ -11,7 +11,10 @@
 #   agent uv <secs>          ASKS FIRST. Timed UV run from the laptop, holding the phone lease
 #   agent lease-drop <secs>  ASKS FIRST. UV run, then stop renewing the lease: how fast do lamps go off?
 #   agent kill               kill -9 the agent's main process: the guardian must send OFF
-#   agent stop               POST /v1/stop
+#   agent stop               POST /v1/stop (never needs a token)
+#   agent pair               ask the robot for a code, type it in, keep the token for this robot
+#   agent pairing on | off   require tokens (files/require_pairing) / don't
+#   agent stream [secs]      watch WS /v1/stream, one line a second (forever if no secs)
 #   agent preview <page>     show a sign with sample data (READY COUNTDOWN UV_ON PAUSED MOVING ESTOP RUN_DONE UV_OFF NOT_READY), 'cycle', or 'off'
 #   agent pull               pull the agent's raw captures and replay them through the core logic
 #   agent restore            stop the agent, relaunch Reeman's app, verify it holds the port
@@ -27,7 +30,12 @@ APK="$REPO/app/build/outputs/apk/debug/app-debug.apk"
 RUN="${AGENT_RUN:-$HOME/Documents/laboratory/employment/expiation intl/reemanSDK/build_mobile/beta/phase0_runs/$(date +%F)}"
 mkdir -p "$RUN"
 LOG="$RUN/agent_log.txt"
-URL=http://127.0.0.1:8765
+HOST=${AGENT_HOST:-127.0.0.1}
+URL=http://$HOST:8765
+# Token from `agent pair`, one file per robot, outside the repo. Never logged or put on a command line.
+TOKEN_FILE=${AGENT_TOKEN_FILE:-$HOME/.config/robotagent/token-$SERIAL}
+TOKEN=${AGENT_TOKEN:-$(cat "$TOKEN_FILE" 2>/dev/null)}
+export AGENT_TOKEN=$TOKEN
 
 A() { adb -s "$SERIAL" shell "$@"; }
 log() { echo "$(date +%T) $*" | tee -a "$LOG"; }
@@ -35,8 +43,12 @@ die() { log "STOPPED: $*"; exit 1; }
 need_dev() { [ "${AGENT_NO_ADB:-0}" = 1 ] && return 0; adb devices | grep -q "^$SERIAL[[:space:]]*device$" || die "head unit $SERIAL not on adb"; }
 holder() { A 'for p in /proc/[0-9]*; do ls -l $p/fd 2>/dev/null | grep -q ttyS5 && echo "$(cat $p/cmdline | tr "\0" " ")"; done' | sed 's/ *$//'; }
 fwd() { [ "${AGENT_NO_ADB:-0}" = 1 ] || adb -s "$SERIAL" forward tcp:8765 tcp:8765 >/dev/null; }
+auth() { printf 'Authorization: Bearer %s\n' "$TOKEN"; }
 get() { curl -s -m 3 "$URL$1"; }
-post() { curl -s -m 3 -X POST -H 'Content-Type: application/json' -d "$2" "$URL$1"; }
+post() {
+  if [ -n "$TOKEN" ]; then curl -s -m 3 -X POST -H 'Content-Type: application/json' -H @<(auth) -d "$2" "$URL$1"
+  else curl -s -m 3 -X POST -H 'Content-Type: application/json' -d "$2" "$URL$1"; fi
+}
 line() {
   get /v1/state | python3 -I -c '
 import json,sys
@@ -69,7 +81,7 @@ lease_loop() {  # renew every second while the run lasts; returns when lamp is o
 }
 
 cmd=${1:-}; shift || true
-case "$cmd" in install|start|check|watch|state|sensor|unlock|lock|uv|lease-drop|kill|stop|pull|restore|remove|preview) need_dev ;; esac
+case "$cmd" in install|start|check|watch|state|sensor|unlock|lock|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream) need_dev ;; esac
 case "$cmd" in
   install)
     [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
@@ -126,6 +138,25 @@ case "$cmd" in
     fwd; log "$(line)"
     ;;
   stop) fwd; log "stop: $(post /v1/stop '{"reason":"laptop"}')" ;;
+  pair)
+    fwd
+    log "pair: $(post /v1/pair '{}')"
+    read -r -p "Code on the robot's screen: " code
+    r=$(post /v1/pair "{\"code\":\"$(echo "$code" | tr -cd 0-9)\"}")
+    t=$(echo "$r" | python3 -I -c 'import json,sys; print(json.load(sys.stdin).get("token") or "")' 2>/dev/null)
+    [ -n "$t" ] || die "not paired: $r"
+    mkdir -p "$(dirname "$TOKEN_FILE")"; (umask 077; printf '%s\n' "$t" > "$TOKEN_FILE")
+    log "paired: token kept in $TOKEN_FILE"
+    ;;
+  pairing)
+    case "${1:-}" in
+      on)  if [ "${AGENT_NO_ADB:-0}" = 1 ]; then log "fake agent: restart it with AGENT_REQUIRE_PAIRING=1"; else A run-as $PKG touch files/require_pairing && log "pairing REQUIRED (lamp on, lease, sensor need a token)"; fi ;;
+      off) if [ "${AGENT_NO_ADB:-0}" = 1 ]; then log "fake agent: restart it without AGENT_REQUIRE_PAIRING"; else A run-as $PKG rm -f files/require_pairing; log "pairing not required"; fi ;;
+      *) die "agent pairing on|off" ;;
+    esac
+    fwd; log "info: $(get /v1/info)"
+    ;;
+  stream) fwd; python3 -I "$HERE/ws_watch.py" "$HOST" 8765 --secs "${1:-0}" | tee -a "$LOG" ;;
   preview)
     p=${1:?page name, cycle or off}
     if [ "$p" = off ]; then A am start -n $PKG/.MainActivity >/dev/null; else A am start -n $PKG/.MainActivity --es preview "$p" >/dev/null; fi

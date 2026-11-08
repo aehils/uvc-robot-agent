@@ -24,6 +24,7 @@ abstract class SignShots(density: Density, dpi: Int) {
 
     @Test fun allPages() {
         for ((page, st) in Samples.all) paparazzi.snapshot(page.name) { Signboard(st) }
+        paparazzi.snapshot("PAIRING") { Signboard(Samples.ready, pairCode = "482913") }
     }
 }
 

@@ -59,4 +59,35 @@ class SignageTest {
         assertEquals(OffKind.TIME_UP, st.lastOffKind)
         assertEquals(Page.RUN_DONE, Signage.of(st).page)
     }
+
+    @Test fun resumeWarningHasItsOwnWording() {
+        val first = r.copy(lamp = LampState.Countdown(0, 1), countdownLeftMs = 9_100)
+        val resume = r.copy(lamp = LampState.Countdown(0, 1, resume = true), countdownLeftMs = 9_100)
+        assertEquals("UV LIGHT STARTS IN", Signage.of(first).title)
+        assertEquals("UV LIGHT RESUMES IN", Signage.of(resume).title)
+        assertEquals(Page.COUNTDOWN, Signage.of(resume).page)
+        assertTrue(Say.onEnter(resume.lamp, 9_100, true)!!.startsWith("UV light resumes in 10 seconds"))
+        assertTrue(Say.onEnter(first.lamp, 15_000, false)!!.startsWith("UV disinfection starts in 15 seconds"))
+    }
+
+    @Test fun pausedNoLongerPromisesANewCountdown() {
+        for (warned in listOf(false, true)) {
+            val sign = Signage.of(r.copy(lamp = LampState.PersonWait(1, 0, warned = warned)))
+            val text = sign.lines.joinToString(" ").lowercase()
+            assertFalse(text, "new countdown" in text)
+            assertEquals(Page.PAUSED, sign.page)
+        }
+        assertEquals(Say.HELD, Say.onEnter(LampState.PersonWait(1, 0, warned = true), null, true))
+        assertEquals(Say.PERSON, Say.onEnter(LampState.PersonWait(1, 0), null, true))
+    }
+
+    @Test fun offIsSpokenOnlyAfterARun() {
+        assertEquals(Say.OFF, Say.onEnter(LampState.Off, null, wasRunning = true))
+        assertNull(Say.onEnter(LampState.Off, null, wasRunning = false))
+    }
+
+    @Test fun pairingCodeNeverCoversAWarning() {
+        for (p in listOf(Page.UV_ON, Page.COUNTDOWN, Page.PAUSED, Page.ESTOP, Page.MOVING)) assertFalse(p.name, Signage.canShowPairCode(p))
+        assertTrue(Signage.canShowPairCode(Page.READY))
+    }
 }

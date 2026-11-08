@@ -74,7 +74,10 @@ private fun Root(preview: MutableState<String?>) {
     when {
         engineering -> Screen(onDone = { engineering = false }, onPreview = { preview.value = "cycle"; engineering = false })
         p != null -> PreviewBoard(p, onEnd = { preview.value = null })
-        else -> Signboard(st, onStop = { AgentHub.stop("STOP on the robot's screen") }, onEngineering = { engineering = true })
+        else -> {
+            val code by AgentHub.pairCode.collectAsStateWithLifecycle()
+            Signboard(st, pairCode = code, onStop = { AgentHub.stop("STOP on the robot's screen") }, onEngineering = { engineering = true })
+        }
     }
 }
 
@@ -168,6 +171,14 @@ private fun StatusTab(st: AgentState?) {
     val link by AgentHub.link.collectAsStateWithLifecycle()
     val port by AgentHub.portCheck.collectAsStateWithLifecycle()
     val voice by AgentHub.voiceStatus.collectAsStateWithLifecycle()
+    val pairing by AgentHub.pairingStatus.collectAsStateWithLifecycle()
+    val code by AgentHub.pairCode.collectAsStateWithLifecycle()
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        OutlinedButton(onClick = { AgentHub.showPairCode() }) { Text("Pair a phone") }
+        OutlinedButton(onClick = { AgentHub.forgetPhones() }) { Text("Forget paired phones") }
+        code?.let { Text("Code $it", fontSize = 28.sp, fontWeight = FontWeight.Black, color = Color.White) }
+    }
+    Spacer(Modifier.height(10.dp))
     val rows = listOf(
         "Battery" to (st?.battery?.let { "$it%" + if (st.charging == true) " · charging" else "" } ?: "—"),
         "E-stop" to when (st?.estop) { true -> "PRESSED"; false -> "released"; null -> "—" },
@@ -177,6 +188,7 @@ private fun StatusTab(st: AgentState?) {
         "Lamps" to (if (st?.lampsUnlocked == true) "unlocked" else "locked"),
         "Phone" to (st?.controller ?: "none"),
         "Voice" to voice,
+        "Pairing" to pairing,
     )
     Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(12.dp)) {
         rows.chunked(2).forEach { pair ->

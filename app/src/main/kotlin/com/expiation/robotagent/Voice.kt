@@ -27,10 +27,5 @@ class Voice(context: Context, private val onStatus: (String) -> Unit) {
 
     fun shutdown() = tts.shutdown()
 
-    companion object {
-        fun countdown(seconds: Long) = "UV disinfection starts in $seconds seconds. Leave the room now and close the door."
-        const val ON = "Disinfection in progress. UV light. Stay out."
-        const val PERSON = "Movement detected. UV lamps off."
-        const val OFF = "UV lamps off."
-    }
+    // The wording itself is in core (`Say` in Signage.kt), tested with the signs.
 }

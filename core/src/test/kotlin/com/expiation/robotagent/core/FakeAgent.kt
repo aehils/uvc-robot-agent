@@ -1,20 +1,45 @@
 package com.expiation.robotagent.core
 
 /**
- * Dry runs of tools/agent.sh without the robot: the real core logic and HTTP server,
- * fed by [Sim] in real time. Not a robot simulation; enough to exercise the script.
+ * Dry runs of tools/agent.sh and the phone without the robot: the real core logic, HTTP
+ * server and stream, fed by [Sim] in real time. Not a robot simulation; enough to exercise
+ * the script and the phone's link.
  *
- *   ./gradlew -q :core:fakeAgent        then   AGENT_NO_ADB=1 tools/agent.sh watch
+ *   ./gradlew -q :core:fakeAgent                                then   AGENT_NO_ADB=1 tools/agent.sh watch
+ *   AGENT_REQUIRE_PAIRING=1 ./gradlew -q :core:fakeAgent        tokens needed, as with files/require_pairing
+ *
+ * The pairing code, which the real robot shows on its screen, is printed here instead.
  */
-fun main() {
-    val s = Sim().started()
-    s.agent.setSensorManual(true, s.now); s.boardAnswersSensor()
+class FakeAgent(port: Int = 8765, requirePairing: Boolean = false, private val say: (String) -> Unit = ::println) : AutoCloseable {
+    val sim = Sim().started()
     val lock = Any()
-    val api = Api({ block -> synchronized(lock) { block(s.agent) } }, { synchronized(lock) { s.now } }, { System.currentTimeMillis() }, "fake")
-    MiniHttp(8765, api).start()
-    println("fake agent on :8765")
-    while (true) {
-        Thread.sleep(100)
-        synchronized(lock) { s.run(100) }
+    val pairing = Pairing(MemoryTokenStore(), required = { requirePairing }, now = { synchronized(lock) { sim.now } })
+    val http = MiniHttp(port, Api({ block -> synchronized(lock) { block(sim.agent) } }, { synchronized(lock) { sim.now } },
+        { System.currentTimeMillis() }, "fake", pairing))
+    val port: Int
+    @Volatile private var going = true
+    private var lastCode: String? = null
+
+    init {
+        sim.agent.setSensorManual(true, sim.now); sim.boardAnswersSensor()
+        this.port = http.start()
+        Thread({
+            while (going) {
+                Thread.sleep(100)
+                synchronized(lock) { sim.run(100) }
+                val code = pairing.shownCode()
+                if (code != null && code != lastCode) say("robot screen: PAIRING CODE $code")
+                lastCode = code
+            }
+        }, "fake-agent").apply { isDaemon = true }.start()
     }
+
+    override fun close() { going = false; http.stop() }
+}
+
+fun main() {
+    val required = System.getenv("AGENT_REQUIRE_PAIRING") == "1"
+    FakeAgent(requirePairing = required)
+    println("fake agent on :8765, pairing ${if (required) "required" else "not required"}, stream at ws://<this Mac>:8765/v1/stream")
+    while (true) Thread.sleep(60_000)
 }
