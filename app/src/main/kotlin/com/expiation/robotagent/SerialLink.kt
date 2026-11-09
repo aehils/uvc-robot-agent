@@ -4,6 +4,7 @@ import android.os.SystemClock
 import android.util.Log
 import com.aill.androidserialport.SerialPort
 import com.expiation.robotagent.core.Cmd
+import com.expiation.robotagent.core.Out
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -24,7 +25,7 @@ class SerialLink(
 ) {
     @Volatile private var port: SerialPort? = null
     @Volatile private var running = false
-    private val queue = LinkedBlockingDeque<Cmd>()
+    private val queue = LinkedBlockingDeque<Out>()
     private var capture: Capture? = null
 
     /** The output stream of the open port, for the crash handler's last-gasp OFF. */
@@ -44,7 +45,8 @@ class SerialLink(
         capture?.close()
     }
 
-    fun send(cmd: Cmd) {
+    /** Only what the agent built ([Out]): the Wi-Fi frame carries a password, so nothing here logs a command. */
+    fun send(cmd: Out) {
         if (Cmd.forbidden(cmd.text)) return
         if (cmd == Cmd.LAMP_OFF) queue.offerFirst(cmd) else queue.offerLast(cmd)
     }
@@ -103,7 +105,7 @@ class SerialLink(
                 out.write(cmd.bytes)
                 out.flush()
             } catch (e: Throwable) {
-                Log.e(TAG, "write failed", e)
+                Log.e(TAG, "write failed: ${cmd.name}", e)
                 if (cmd == Cmd.LAMP_OFF) queue.offerFirst(cmd)
             }
             SystemClock.sleep(50)

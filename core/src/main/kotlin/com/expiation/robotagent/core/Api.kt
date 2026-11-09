@@ -73,6 +73,12 @@ class Api(
             val on = Json.field(body, "on") == "true"
             onAgent { a -> a.setSensorManual(on, now()); Reply(200, Json.obj("ok" to true, "on" to on)) }
         }
+        // R14 now; volume and voice later. Unknown fields are ignored.
+        "POST /v1/settings" -> onAgent { a ->
+            val errors = a.updateSettings(Json.field(body, "lowBattery"), Json.field(body, "chargePoint"))
+            Reply(if (errors.isEmpty()) 200 else 400, Json.obj("ok" to errors.isEmpty(), "reasons" to errors,
+                "lowBattery" to a.settings.lowBattery, "chargePoint" to a.settings.chargePoint))
+        }
         // {} puts a code on the robot's screen; {code} trades it for a token.
         "POST /v1/pair" -> {
             val code = Json.field(body, "code")

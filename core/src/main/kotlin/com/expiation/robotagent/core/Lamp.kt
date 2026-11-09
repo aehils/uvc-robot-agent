@@ -17,6 +17,7 @@ enum class Fault(val text: String, val hard: Boolean = true) {
     SENSOR_NO_ANSWER("The person sensor didn't switch on"),
     SENSOR_OFF("The person sensor is off"),
     PERSON("Someone moved nearby", hard = false),
+    CHARGE_TRIP("The robot is going to charge"),
 }
 
 data class Session(
