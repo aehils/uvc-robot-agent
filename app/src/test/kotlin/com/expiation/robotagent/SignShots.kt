@@ -35,6 +35,7 @@ abstract class SignShots(density: Density, dpi: Int) {
         paparazzi.snapshot("CHARGING_TRIP") { Signboard(Samples.ready.copy(charge = "going", battery = 19)) }
         paparazzi.snapshot("RESUME") { Signboard(Samples.ready.copy(lamp = com.expiation.robotagent.core.LampState.Countdown(0, 300_000, resume = true), countdownLeftMs = 12_000)) }
         paparazzi.snapshot("PAIRING") { Signboard(Samples.ready, pairCode = "482913") }
+        paparazzi.snapshot("PAIRING_EXPIRED") { Signboard(Samples.ready, pairExpired = true) }
     }
 }
 

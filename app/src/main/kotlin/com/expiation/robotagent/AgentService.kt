@@ -50,6 +50,8 @@ object AgentHub {
     val voiceStatus = MutableStateFlow("starting")
     /** The pairing code to draw on the robot's screen, or null. Never sent to phones. */
     val pairCode = MutableStateFlow<String?>(null)
+    /** The last code ran out unused: the screen says so, with Refresh. */
+    val pairExpired = MutableStateFlow(false)
     /** "required · 2 phones" for the engineering view. */
     val pairingStatus = MutableStateFlow("")
     /** R15: where Wi-Fi setup is, for its screen. Holds no password. */
@@ -173,7 +175,9 @@ class AgentService : Service() {
                     lastBeat = now
                 }
                 AgentHub.state.value = agent.snapshot(now, System.currentTimeMillis())
-                AgentHub.pairCode.value = pairing.shownCode()
+                val pairScreen = pairing.screen()
+                AgentHub.pairCode.value = (pairScreen as? Pairing.Screen.Code)?.code
+                AgentHub.pairExpired.value = pairScreen == Pairing.Screen.Expired
                 if (now - lastLogPush > 500) AgentHub.pairingStatus.value =
                     (if (pairing.required()) "required" else "not required") + " · ${pairing.paired()} phone" + (if (pairing.paired() == 1) "" else "s")
                 if (now - lastLogPush > 500) { AgentHub.log.value = agent.logLines(); lastLogPush = now }

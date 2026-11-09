@@ -83,6 +83,9 @@ fun Signboard(
     state: AgentState?,
     sign: Sign = Signage.of(state),
     pairCode: String? = null,
+    /** The last code ran out: "This code has expired", and [onPairRefresh] for a new one. */
+    pairExpired: Boolean = false,
+    onPairRefresh: () -> Unit = {},
     preview: Boolean = false,
     onEngineering: () -> Unit = {},
     onEndPreview: () -> Unit = {},
@@ -96,7 +99,7 @@ fun Signboard(
                 sign.signalWord?.let { SignalBand(it, sign.level) }
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    if (pairCode != null && Signage.canShowPairCode(sign.page)) PairingBody(pairCode, sign)
+                    if ((pairCode != null || pairExpired) && Signage.canShowPairCode(sign.page)) PairingBody(pairCode, sign, onPairRefresh)
                     else Body(sign, state)
                 }
             }
@@ -384,21 +387,32 @@ private fun Body(sign: Sign, state: AgentState?) {
 
 /** Pairing replaces only the calm body; the header remains available. */
 @Composable
-private fun PairingBody(code: String, sign: Sign) {
+private fun PairingBody(code: String?, sign: Sign, onRefresh: () -> Unit) {
     Row(Modifier.fillMaxSize().padding(u(36)), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(u(32))) {
         Column(Modifier.weight(1f)) {
             Text("Connect your phone", color = SignColors.White, fontSize = t(48), fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(u(16)))
-            Text("Enter this code on your phone", color = SignColors.Grey, fontSize = t(30))
+            Text(if (code != null) "Enter this code on your phone" else "Ask for a new code here or on your phone",
+                color = SignColors.Grey, fontSize = t(30))
             Spacer(Modifier.height(u(24)))
             Text(sign.title, color = SignColors.CalmGreen, fontSize = t(26), fontWeight = FontWeight.Bold)
         }
         Column(Modifier.background(SignColors.White, RoundedCornerShape(u(24))).padding(u(24)),
             horizontalAlignment = Alignment.CenterHorizontally) {
-            Text("PAIRING CODE", color = SignColors.Ink, fontSize = t(22), fontWeight = FontWeight.Bold, letterSpacing = t(2))
-            Text(code.chunked(3).joinToString(" "), color = SignColors.Ink, fontSize = t(72), fontWeight = FontWeight.Bold,
-                style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
+            if (code != null) {
+                Text("PAIRING CODE", color = SignColors.Ink, fontSize = t(22), fontWeight = FontWeight.Bold, letterSpacing = t(2))
+                Text(code.chunked(3).joinToString(" "), color = SignColors.Ink, fontSize = t(72), fontWeight = FontWeight.Bold,
+                    style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
+            } else {
+                Text("This code has expired", color = SignColors.Ink, fontSize = t(30), fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(u(16)))
+                Button(onClick = onRefresh, shape = RoundedCornerShape(u(14)),
+                    colors = ButtonDefaults.buttonColors(containerColor = SignColors.Ink, contentColor = SignColors.White),
+                    contentPadding = PaddingValues(horizontal = u(36), vertical = u(16))) {
+                    Text("Refresh", fontSize = t(30), fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }

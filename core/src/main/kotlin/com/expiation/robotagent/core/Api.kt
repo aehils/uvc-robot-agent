@@ -95,18 +95,15 @@ class Api(
         // {} puts a code on the robot's screen; {code} trades it for a token.
         "POST /v1/pair" -> {
             val code = Json.field(body, "code")
-            if (code != null) {
-                val token = pairing.pair(code)
-                if (token != null) Reply(200, Json.obj("ok" to true, "token" to token))
-                else Reply(403, Json.obj("ok" to false, "reasons" to listOf("Wrong or expired code")))
+            if (code != null) when (val r = pairing.pair(code)) {
+                is Pairing.Result.Paired -> Reply(200, Json.obj("ok" to true, "token" to r.token))
+                Pairing.Result.Wrong -> Reply(403, Json.obj("ok" to false, "expired" to false, "reasons" to listOf(WRONG_CODE)))
+                Pairing.Result.Expired -> Reply(403, Json.obj("ok" to false, "expired" to true, "reasons" to listOf(CODE_EXPIRED)))
+                Pairing.Result.TooFast -> Reply(429, Json.obj("ok" to false, "expired" to false, "reasons" to listOf("Too fast: try again in a moment")))
             } else {
                 val busy = onAgent { a -> Reply(if (a.lamp.session != null) 409 else 200, "{}") }.code != 200
                 if (busy) Reply(409, Json.obj("ok" to false, "reasons" to listOf("Pair when the robot isn't running UV")))
-                else when (val ask = pairing.ask()) {
-                    is Pairing.Ask.Showing -> Reply(200, Json.obj("ok" to true, "showing" to true, "forMs" to ask.leftMs))
-                    is Pairing.Ask.LockedOut -> Reply(429, Json.obj("ok" to false,
-                        "reasons" to listOf("Too many wrong codes: try again in ${(ask.leftMs + 999) / 1000} s")))
-                }
+                else Reply(200, Json.obj("ok" to true, "showing" to true, "forMs" to pairing.ask()))
             }
         }
         // ---- Phase 2: routines and reports kept on the robot (R22), run on it (R20, R21)
@@ -177,6 +174,8 @@ class Api(
         val NEEDS_TOKEN = setOf("POST /v1/lamp/on", "POST /v1/lease", "POST /v1/sensor", "POST /v1/settings", "POST /v1/voice/test",
             "POST /v1/task/start", "POST /v1/task/resume", "POST /v1/routines/save", "POST /v1/routines/delete")
         const val PAIR_FIRST = "Pair this phone with the robot first"
+        const val WRONG_CODE = "Wrong code: check the robot's screen"
+        const val CODE_EXPIRED = "This code has expired"
         private val OK = Reply(200, "{}")
     }
 }

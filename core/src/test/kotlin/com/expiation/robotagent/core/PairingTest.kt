@@ -11,18 +11,22 @@ class PairingTest {
     private fun pairing(store: TokenStore = MemoryTokenStore(), required: Boolean = true) =
         Pairing(store, required = { required }, now = { clock })
 
+    /** A try a person would make: a second after the last one. The token, or null. */
+    private fun Pairing.tryCode(code: String): String? { clock += 1_000; return (pair(code) as? Pairing.Result.Paired)?.token }
+
     @Test fun codeForToken() {
         val store = MemoryTokenStore()
         val p = pairing(store)
-        assertNull("nothing on screen until asked", p.shownCode())
-        assertTrue(p.ask() is Pairing.Ask.Showing)
+        assertNull("nothing on screen until asked", p.screen())
+        assertEquals(p.codeMs, p.ask())
         val code = p.shownCode()!!
         assertTrue(code, Regex("\\d{6}").matches(code))
-        assertNull(p.pair(if (code == "000000") "000001" else "000000"))
-        val token = p.pair(code)!!
+        assertNull(p.tryCode(if (code == "000000") "000001" else "000000"))
+        val token = p.tryCode(code)!!
         assertTrue(Regex("[0-9a-f]{64}").matches(token))
-        assertNull("a code is good once", p.shownCode())
-        assertNull(p.pair(code))
+        assertNull("a code is good once", p.screen())
+        clock += 1_000
+        assertEquals("used, not expired: nothing on the screen", Pairing.Result.Expired, p.pair(code))
         assertTrue(p.valid(token))
         assertFalse(p.valid("nope")); assertFalse(p.valid(null))
         assertEquals("only the hash is kept", listOf(Pairing.hash(token)), store.load())
@@ -33,42 +37,68 @@ class PairingTest {
         val p = pairing()
         p.ask(); val a = p.shownCode()
         clock += 30_000
-        val again = p.ask() as Pairing.Ask.Showing
+        assertEquals("not extended", p.codeMs - 30_000, p.ask())
         assertEquals(a, p.shownCode())
-        assertEquals("not extended", 90_000, again.leftMs)
     }
 
-    @Test fun codesExpire() {
+    @Test fun codesLastFiveMinutesThenTheScreenSaysSoUntilRefreshed() {
         val p = pairing()
+        assertEquals(300_000, p.codeMs)
         p.ask(); val code = p.shownCode()!!
-        clock += p.codeMs
-        assertNull(p.shownCode())
-        assertNull(p.pair(code))
+        clock += p.codeMs - 1
+        assertEquals(code, p.shownCode())
+        clock += 1
+        assertEquals(Pairing.Screen.Expired, p.screen())
+        clock += 1_000
+        assertEquals(Pairing.Result.Expired, p.pair(code))
+        clock += p.expiredShowMs
+        assertNull("the expired line goes away by itself", p.screen())
+        // Refresh: a new code straight away.
+        p.ask()
+        assertTrue(p.screen() is Pairing.Screen.Code)
     }
 
-    @Test fun wrongCodesKillItAndLockOut() {
+    @Test fun refreshRightAfterExpiryGivesANewCodeAtOnce() {
+        val p = pairing()
+        p.ask()
+        clock += p.codeMs
+        assertEquals(Pairing.Screen.Expired, p.screen())
+        p.ask()
+        val c = p.screen() as Pairing.Screen.Code
+        assertEquals("a full five minutes", p.codeMs, c.leftMs)
+    }
+
+    @Test fun wrongCodesAreUnlimitedAndNeverLockOut() {
         val p = pairing()
         p.ask(); val code = p.shownCode()!!
         val wrong = if (code == "123456") "654321" else "123456"
-        repeat(p.maxTries) { assertNull(p.pair(wrong)) }
-        assertNull("the code is dead", p.shownCode())
-        assertNull(p.pair(code))
-        assertTrue(p.ask() is Pairing.Ask.LockedOut)
-        clock += p.lockoutMs
-        assertTrue(p.ask() is Pairing.Ask.Showing)
+        repeat(50) { assertNull(p.tryCode(wrong)) }
+        assertEquals("the code still stands", code, p.shownCode())
+        assertNotNull(p.tryCode(code))
+    }
+
+    @Test fun triesTooCloseTogetherAreTurnedAwayUnchecked() {
+        val p = pairing()
+        p.ask(); val code = p.shownCode()!!
+        clock += 1_000
+        assertEquals(Pairing.Result.Wrong, p.pair(if (code == "123456") "654321" else "123456"))
+        clock += p.minTryGapMs - 1
+        assertEquals("even the right code, too soon", Pairing.Result.TooFast, p.pair(code))
+        clock += 1
+        assertTrue(p.pair(code) is Pairing.Result.Paired)
     }
 
     @Test fun clearForgetsEveryPhone() {
         val store = MemoryTokenStore()
         val p = pairing(store)
-        p.ask(); val t = p.pair(p.shownCode()!!)!!
+        p.ask(); val t = p.tryCode(p.shownCode()!!)!!
         p.clear()
         assertFalse(p.valid(t)); assertEquals(0, p.paired()); assertTrue(store.load().isEmpty())
     }
 
     @Test fun oldestTokensGoFirst() {
         val p = Pairing(MemoryTokenStore(), required = { true }, now = { clock }, maxTokens = 2)
-        val tokens = List(3) { p.ask(); p.pair(p.shownCode()!!)!! }
+        val tokens = List(3) { p.ask(); p.tryCode(p.shownCode()!!)!! }
         assertFalse(p.valid(tokens[0])); assertTrue(p.valid(tokens[1])); assertTrue(p.valid(tokens[2]))
     }
 
@@ -76,7 +106,7 @@ class PairingTest {
         val f = File.createTempFile("tokens", "")
         try {
             val p = pairing(FileTokenStore(f))
-            p.ask(); val t = p.pair(p.shownCode()!!)!!
+            p.ask(); val t = p.tryCode(p.shownCode()!!)!!
             assertFalse("the token itself isn't on disk", f.readText().contains(t))
             assertTrue(pairing(FileTokenStore(f)).valid(t))
         } finally { f.delete() }
@@ -123,12 +153,18 @@ class PairingTest {
         assertEquals(200, call(port, "POST", "/v1/pair", "{}").first)
         val code = p.shownCode()!!
         assertFalse("the code isn't in the state", call(port, "GET", "/v1/state").second.contains(code))
-        assertEquals(403, call(port, "POST", "/v1/pair", """{"code":"x"}""").first)
+        val wrong = call(port, "POST", "/v1/pair", """{"code":"x"}""")
+        assertEquals(403, wrong.first)
+        assertTrue(wrong.second, wrong.second.contains("\"expired\":false"))
+        synchronized(lock) { s.run(1_000) }
         val token = Json.field(call(port, "POST", "/v1/pair", """{"code":"$code"}""").second, "token")!!
 
         assertEquals(200, call(port, "POST", "/v1/lamp/on", on, token).first)
         assertEquals(200, call(port, "POST", "/v1/lease", """{"controller":"p1"}""", token).first)
         assertEquals("pairing while UV may run is refused", 409, call(port, "POST", "/v1/pair", "{}").first)
+        synchronized(lock) { s.run(1_000) }
+        val gone = call(port, "POST", "/v1/pair", """{"code":"$code"}""")
+        assertTrue("a used code: the phone offers a new one", gone.first == 403 && gone.second.contains("\"expired\":true"))
 
         // STOP and OFF need nothing, from anyone.
         assertEquals(200, call(port, "POST", "/v1/stop", """{"reason":"no token"}""").first)
@@ -139,7 +175,7 @@ class PairingTest {
     }
 
     @Test fun streamWatchingIsFreeLeasingNeedsAToken() = rig(required = true) { port, s, lock, p ->
-        p.ask(); val token = p.pair(p.shownCode()!!)!!
+        p.ask(); val token = (p.pair(p.shownCode()!!) as Pairing.Result.Paired).token
         assertEquals(200, call(port, "POST", "/v1/lamp/on", """{"forMs":60000,"requestId":"a1","controller":"p1"}""", token).first)
         WsClient("127.0.0.1", port).use { c ->
             assertEquals(101, c.status)

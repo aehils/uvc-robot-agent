@@ -90,7 +90,9 @@ private fun Root(preview: MutableState<String?>, onExit: () -> Unit) {
         p != null -> PreviewBoard(p, onEnd = { preview.value = null }, onExit = onExit)
         else -> {
             val code by AgentHub.pairCode.collectAsStateWithLifecycle()
-            Signboard(st, pairCode = code, onEngineering = { engineering = true }, onExit = onExit)
+            val expired by AgentHub.pairExpired.collectAsStateWithLifecycle()
+            Signboard(st, pairCode = code, pairExpired = expired, onPairRefresh = { AgentHub.showPairCode() },
+                onEngineering = { engineering = true }, onExit = onExit)
         }
     }
 }
