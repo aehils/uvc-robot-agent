@@ -34,6 +34,11 @@ data class Tuning(
     val serialSilentMs: Long = 1_000L,           // pose arrives 10/s [TESTED]
     val boardSilentMs: Long = 2_000L,            // `D0 02 26 F5` about 3/s in every mode [TESTED]
     val coreStaleMs: Long = 2_000L,              // core_data 2/s [TESTED]
+    /**
+     * E3: no `nav:pose` this long and "not moving" is only the last pose not changing: lamps
+     * refused or off, no routine or charge trip. Pose comes 10/s, docked too [TESTED]. GUESS
+     */
+    val poseStaleMs: Long = 2_000L,
 
     // core_data{bumper cliff button battery charger} [CODE: SDK example]. At rest: {0 0 1 100 2} [TESTED]
     /** TESTED 2026-11-06: the third field is 1 released, 0 while the e-stop is pressed. */

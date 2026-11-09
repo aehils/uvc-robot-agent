@@ -18,6 +18,8 @@ class Sim(
     var core = "core_data{0 0 1 100 2}"
     var boardAlive = true
     var serialAlive = true
+    /** False: no `nav:pose` / `nav:time_pose`, everything else still comes (E3). */
+    var poseAlive = true
     var x = 1.0
     var y = 2.0
 
@@ -41,8 +43,10 @@ class Sim(
             val step = now / 100
             nav?.step()
             if (serialAlive) {
-                feed("nav:pose[$x,$y,0.5]")
-                feed("nav:time_pose[$x,$y,0.5,${now / 1000.0}]")
+                if (poseAlive) {
+                    feed("nav:pose[$x,$y,0.5]")
+                    feed("nav:time_pose[$x,$y,0.5,${now / 1000.0}]")
+                }
                 if (step % 2 == 0L) feed("imu_angle[0.1]")
                 if (step % 5 == 0L) feed(core)
                 if (boardAlive && step % 3 == 0L) feed("base_data:{ D0 02 26 F5 }")

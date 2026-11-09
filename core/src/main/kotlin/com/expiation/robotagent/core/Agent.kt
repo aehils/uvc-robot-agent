@@ -169,7 +169,7 @@ class Agent(
         val charging = c?.let { it.charger in t.chargingValues }
         noPhoneCharge(now, charging)
         charge.tick(now, c?.battery, charging, idle = lamp.session == null && !task.holdsRobot, moving = motion.moving,
-            blockers = faults(now).filter { it in TRAVEL_BLOCKERS }, unlocked = chargeUnlocked, settings = settings, pose = lastPose)
+            blockers = faults(now).filter { it in TRAVEL_BLOCKERS }, unlocked = chargeUnlocked, settings = settings, pose = freshPose(now))
         wifi.tick(now)
     }
 
@@ -196,9 +196,15 @@ class Agent(
     /** The robot as the task engine sees it this tick. */
     fun robotNow(now: Long): RobotNow {
         val c = core.takeIf { coreAt.let { at -> at != null && now - at <= t.coreStaleMs } }
-        return RobotNow(now, wall(), faults(now), motion.moving, c?.battery, c?.let { it.charger in t.chargingValues }, lastPose,
+        return RobotNow(now, wall(), faults(now), motion.moving, c?.battery, c?.let { it.charger in t.chargingValues }, freshPose(now),
             maxOf(settings.lowBattery, t.lowBatteryFloor))
     }
+
+    /** E3: a `nav:pose` within [Tuning.poseStaleMs]. Without one, [MotionTracker.moving] is only the last answer. */
+    fun poseFresh(now: Long): Boolean = motion.lastPoseAt.let { it != null && now - it <= t.poseStaleMs }
+
+    /** The last pose, if recent: what a trip or the pile check may use. */
+    fun freshPose(now: Long): Pair<Double, Double>? = lastPose.takeIf { poseFresh(now) }
 
     /** Everything that stops or refuses lamps right now. */
     fun faults(now: Long): List<Fault> {
@@ -208,6 +214,7 @@ class Agent(
         if (lastBoardAt.let { it == null || now - it > t.boardSilentMs }) f += Fault.BOARD_SILENT
         val c = core
         if (c == null || coreAt.let { it == null || now - it > t.coreStaleMs }) f += Fault.NO_CORE_DATA
+        if (!poseFresh(now)) f += Fault.NO_POSE
         if (c != null) {
             if (c.button != t.estopReleasedValue) f += Fault.ESTOP
             if (c.bumper != 0) f += Fault.BUMPER
@@ -431,7 +438,7 @@ class Agent(
 
         /** Faults that make a charge trip unsafe or blind. MOVING isn't one: the trip itself moves. */
         val TRAVEL_BLOCKERS = setOf(Fault.ESTOP, Fault.BUMPER, Fault.CLIFF, Fault.SERIAL_DOWN, Fault.NO_CORE_DATA,
-            Fault.LOST_POSITION, Fault.SENSOR_FAULT)
+            Fault.NO_POSE, Fault.LOST_POSITION, Fault.SENSOR_FAULT)
 
         /** Steady streams: counted, not logged. Same list as phase0_tools/report.py. */
         val ROUTINE = setOf(

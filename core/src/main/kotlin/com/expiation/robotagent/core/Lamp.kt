@@ -9,6 +9,8 @@ enum class Fault(val text: String, val hard: Boolean = true) {
     SERIAL_DOWN("No data from the robot's base"),
     BOARD_SILENT("The power board has gone quiet"),
     NO_CORE_DATA("No status from the robot's base"),
+    /** E3: no recent `nav:pose`, so whether the robot is moving or where it is isn't known. */
+    NO_POSE("No position from the robot"),
     ESTOP("Emergency stop pressed"),
     BUMPER("Bumper pressed"),
     CLIFF("Drop sensor triggered"),

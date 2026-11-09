@@ -76,7 +76,7 @@ object Signage {
     /** With no serial data at all, the board and status faults just repeat it. */
     private fun notReadyLines(faults: List<Fault>): List<String> {
         var f = faults.filter { it.hard && it != Fault.LOCKED }
-        if (Fault.SERIAL_DOWN in f) f = f - Fault.BOARD_SILENT - Fault.NO_CORE_DATA
+        if (Fault.SERIAL_DOWN in f) f = f - Fault.BOARD_SILENT - Fault.NO_CORE_DATA - Fault.NO_POSE
         return f.take(3).map { it.text }
     }
 
