@@ -70,9 +70,12 @@ class MainActivity : ComponentActivity() {
 private fun Root(preview: MutableState<String?>) {
     val st by AgentHub.state.collectAsStateWithLifecycle()
     var engineering by remember { mutableStateOf(false) }
+    var wifi by remember { mutableStateOf(false) }
     val p = preview.value
     when {
-        engineering -> Screen(onDone = { engineering = false }, onPreview = { preview.value = "cycle"; engineering = false })
+        wifi -> WifiSetupScreen(onDone = { wifi = false })
+        engineering -> Screen(onDone = { engineering = false }, onPreview = { preview.value = "cycle"; engineering = false },
+            onWifi = { wifi = true; engineering = false })
         p != null -> PreviewBoard(p, onEnd = { preview.value = null })
         else -> {
             val code by AgentHub.pairCode.collectAsStateWithLifecycle()
@@ -100,7 +103,7 @@ private val Dim = Color(0xFF8A96A3)
 
 /** Engineering view: status, log, tests. */
 @Composable
-private fun Screen(onDone: () -> Unit, onPreview: () -> Unit) {
+private fun Screen(onDone: () -> Unit, onPreview: () -> Unit, onWifi: () -> Unit) {
     val st by AgentHub.state.collectAsStateWithLifecycle()
     var tab by remember { mutableIntStateOf(0) }
     Column(Modifier.fillMaxSize().background(Bg).padding(12.dp)) {
@@ -121,6 +124,7 @@ private fun Screen(onDone: () -> Unit, onPreview: () -> Unit) {
                     modifier = Modifier.padding(end = 8.dp))
             }
             Spacer(Modifier.weight(1f))
+            OutlinedButton(onClick = onWifi, modifier = Modifier.padding(end = 8.dp)) { Text("Wi-Fi setup") }
             OutlinedButton(onClick = onPreview, modifier = Modifier.padding(end = 8.dp)) { Text("Preview signs") }
             Button(onClick = onDone) { Text("Done") }
         }
@@ -189,6 +193,8 @@ private fun StatusTab(st: AgentState?) {
         "Phone" to (st?.controller ?: "none"),
         "Voice" to voice,
         "Pairing" to pairing,
+        "Auto-charge" to (st?.let { (if (it.chargeUnlocked) "unlocked" else "locked") + " · at ${it.lowBattery ?: "—"}%" } ?: "—"),
+        "Charge" to (st?.let { it.charge + (it.chargeReason ?: it.chargeLastResult)?.let { r -> " · $r" }.orEmpty() } ?: "—"),
     )
     Column(Modifier.fillMaxWidth().background(Panel, RoundedCornerShape(12.dp)).padding(12.dp)) {
         rows.chunked(2).forEach { pair ->

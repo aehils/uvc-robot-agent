@@ -1,10 +1,10 @@
 package com.expiation.robotagent.core
 
 /** A fake robot base at the rates measured on 2026-11-05, robot still and docked. */
-class Sim(t: Tuning = Tuning(), unlocked: Boolean = true) {
-    val sent = ArrayList<Pair<Long, Cmd>>()
+class Sim(t: Tuning = Tuning(), unlocked: Boolean = true, chargeUnlocked: Boolean = false, settings: SettingsStore = MemorySettingsStore()) {
+    val sent = ArrayList<Pair<Long, Out>>()
     var now = 1_000_000L
-    val agent = Agent(t, Wire { sent += now to it }, lampsUnlocked = unlocked)
+    val agent = Agent(t, Wire { sent += now to it }, lampsUnlocked = unlocked, chargeUnlocked = chargeUnlocked, settingsStore = settings)
     var core = "core_data{0 0 1 100 2}"
     var boardAlive = true
     var serialAlive = true
@@ -38,7 +38,7 @@ class Sim(t: Tuning = Tuning(), unlocked: Boolean = true) {
     fun sensor(mask: Int) = feed("base_data:{ D0 02 05 %02X }".format(mask))
 
     fun cmds() = sent.map { it.second }
-    fun count(c: Cmd) = sent.count { it.second == c }
+    fun count(c: Out) = sent.count { it.second == c }
     fun clearSent() = sent.clear()
 
     /** Start the agent and let the streams settle, so link faults clear. */

@@ -7,11 +7,19 @@ package com.expiation.robotagent.core
  *
  *   ./gradlew -q :core:fakeAgent                                then   AGENT_NO_ADB=1 tools/agent.sh watch
  *   AGENT_REQUIRE_PAIRING=1 ./gradlew -q :core:fakeAgent        tokens needed, as with files/require_pairing
+ *   AGENT_BATTERY=18 AGENT_CHARGE_UNLOCKED=1 ./gradlew -q :core:fakeAgent
+ *       off its pile at 18%: idle auto-charge warns, sends the trip, and (the Sim never moves) fails
+ *       with "didn't move", as it would on a robot showing a Confirm dialog
  *
  * The pairing code, which the real robot shows on its screen, is printed here instead.
  */
-class FakeAgent(port: Int = 8765, requirePairing: Boolean = false, private val say: (String) -> Unit = ::println) : AutoCloseable {
-    val sim = Sim().started()
+class FakeAgent(
+    port: Int = 8765, requirePairing: Boolean = false, battery: Int? = null, chargeUnlocked: Boolean = false,
+    private val say: (String) -> Unit = ::println,
+) : AutoCloseable {
+    val sim = Sim(chargeUnlocked = chargeUnlocked).started().apply {
+        if (battery != null) { core = "core_data{0 0 1 $battery 0}"; x += 4.0; run(1_500) } // off its pile, settled
+    }
     val lock = Any()
     val pairing = Pairing(MemoryTokenStore(), required = { requirePairing }, now = { synchronized(lock) { sim.now } })
     val http = MiniHttp(port, Api({ block -> synchronized(lock) { block(sim.agent) } }, { synchronized(lock) { sim.now } },
@@ -39,7 +47,8 @@ class FakeAgent(port: Int = 8765, requirePairing: Boolean = false, private val s
 
 fun main() {
     val required = System.getenv("AGENT_REQUIRE_PAIRING") == "1"
-    FakeAgent(requirePairing = required)
+    val battery = System.getenv("AGENT_BATTERY")?.toIntOrNull()
+    FakeAgent(requirePairing = required, battery = battery, chargeUnlocked = System.getenv("AGENT_CHARGE_UNLOCKED") == "1")
     println("fake agent on :8765, pairing ${if (required) "required" else "not required"}, stream at ws://<this Mac>:8765/v1/stream")
     while (true) Thread.sleep(60_000)
 }

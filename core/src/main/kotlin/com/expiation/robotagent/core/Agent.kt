@@ -26,12 +26,19 @@ class Agent(
     wire: Wire,
     /** Lamps stay locked unless the robot carries the unlock file (see the app). */
     var lampsUnlocked: Boolean = false,
+    /** R14: the charge trip moves the robot, so it has its own lock file, like the lamps. */
+    var chargeUnlocked: Boolean = false,
+    private val settingsStore: SettingsStore = MemorySettingsStore(),
 ) {
     private val log = ArrayDeque<LogLine>()
     private val out = Wire { cmd ->
         check(!Cmd.forbidden(cmd.text))
+        if (cmd.moves && !chargeUnlocked) {
+            addLog(lastNow, true, "NOT SENT (charge locked): ${cmd.shown}", "refused")
+            return@Wire
+        }
         wire.send(cmd)
-        addLog(lastNow, true, cmd.text, "sent")
+        addLog(lastNow, true, Messages.mask(cmd.shown), "sent") // never cmd.text: it may hold a Wi-Fi password
     }
 
     val decoder = FrameDecoder()
@@ -39,6 +46,9 @@ class Agent(
     val motion = MotionTracker(t)
     val lamp = LampController(t, out)
     val rates = RateMeter()
+    val charge = ChargeController(t, out) { now -> lampsOff("Going to charge", now) }
+    val wifi = WifiSetup(t, out)
+    var settings: Settings = settingsStore.load(t); private set
 
     var lastFrameAt: Long? = null; private set
     var lastBoardAt: Long? = null; private set
@@ -49,6 +59,9 @@ class Agent(
     var powerOffAt: Long? = null; private set
     var rosHostname: String? = null; private set
     var rosIp: String? = null; private set
+    /** The navigation computer's network name, from `ip:<ssid>:<address>`. Never logged. */
+    var rosSsid: String? = null; private set
+    var lastPose: Pair<Double, Double>? = null; private set
     private var sensorManual = false
     private val lastValue = HashMap<String, String>()
     private var lastNow = 0L
@@ -76,7 +89,7 @@ class Agent(
         val kind = Messages.kind(text)
         rates.hit(kind, now)
         when (msg) {
-            is Msg.Pose -> motion.onPose(msg, now)
+            is Msg.Pose -> { motion.onPose(msg, now); lastPose = msg.x to msg.y }
             is Msg.Core -> { core = msg; coreAt = now }
             is Msg.Sensor -> sensor.onMask(msg.mask, now)
             Msg.BoardAlive -> lastBoardAt = now
@@ -88,10 +101,14 @@ class Agent(
             }
             is Msg.Other -> when {
                 text.startsWith("hostname:") -> rosHostname = text.substringAfter(':').trim()
-                text.startsWith("ip") -> IPV4.find(text)?.let { rosIp = it.value }
+                text.startsWith("ip") -> {
+                    IPV4.find(text)?.let { rosIp = it.value }
+                    WifiSetup.parseIp(text)?.first?.let { rosSsid = it }
+                }
             }
             else -> {}
         }
+        wifi.onText(text, now)
         // Log what's worth reading: events, sensor frames, and steady streams only when they change.
         val worth = when (msg) {
             is Msg.Sensor, is Msg.Base -> true
@@ -107,6 +124,10 @@ class Agent(
         val wasRunning = lamp.session != null
         lamp.tick(now, faults(now), sensor.clearForMs(now))
         if (wasRunning && lamp.session == null) afterRun()
+        val c = core.takeIf { coreAt.let { at -> at != null && now - at <= t.coreStaleMs } }
+        charge.tick(now, c?.battery, c?.let { it.charger in t.chargingValues }, idle = lamp.session == null, moving = motion.moving,
+            blockers = faults(now).filter { it in TRAVEL_BLOCKERS }, unlocked = chargeUnlocked, settings = settings, pose = lastPose)
+        wifi.tick(now)
     }
 
     /** Everything that stops or refuses lamps right now. */
@@ -131,6 +152,7 @@ class Agent(
             else -> {}
         }
         if (sensor.person(now)) f += Fault.PERSON
+        if (charge.active) f += Fault.CHARGE_TRIP
         return f
     }
 
@@ -143,11 +165,24 @@ class Agent(
         return d
     }
 
+    /** STOP: lamps off, and a charge trip (or its warning) called off. */
     fun stop(reason: String, now: Long) {
+        lampsOff(reason, now)
+        charge.userStop(now)
+    }
+
+    private fun lampsOff(reason: String, now: Long) {
         lastNow = now
         val wasRunning = lamp.session != null
         lamp.stop(reason, now)
         if (wasRunning) afterRun()
+    }
+
+    /** `POST /v1/settings`. Any refused field: nothing changes. Otherwise kept on the robot. Returns the refusals. */
+    fun updateSettings(lowBattery: String?, chargePoint: String?): List<String> {
+        val (s, errors) = settings.with(t, lowBattery, chargePoint)
+        if (errors.isEmpty() && s != settings) { settings = s; settingsStore.save(s) }
+        return errors
     }
 
     fun renewLease(controller: String, now: Long) = lamp.renewLease(controller, now)
@@ -209,11 +244,22 @@ class Agent(
             rosHostname = rosHostname,
             faults = faults(now).map { it.name },
             rates = rates.rates(now),
+            charge = charge.word,
+            chargeReason = charge.reason,
+            chargeLastResult = charge.lastResult,
+            chargeWarningLeftMs = (charge.state as? ChargeController.State.Warning)?.let { (it.endsAt - now).coerceAtLeast(0) },
+            chargeUnlocked = chargeUnlocked,
+            lowBattery = maxOf(settings.lowBattery, t.lowBatteryFloor),
+            wifiJson = wifi.toJson(),
         )
     }
 
     companion object {
         private val IPV4 = Regex("""\b(\d{1,3}\.){3}\d{1,3}\b""")
+
+        /** Faults that make a charge trip unsafe or blind. MOVING isn't one: the trip itself moves. */
+        val TRAVEL_BLOCKERS = setOf(Fault.ESTOP, Fault.BUMPER, Fault.CLIFF, Fault.SERIAL_DOWN, Fault.NO_CORE_DATA,
+            Fault.LOST_POSITION, Fault.SENSOR_FAULT)
 
         /** Steady streams: counted, not logged. Same list as phase0_tools/report.py. */
         val ROUTINE = setOf(
@@ -249,6 +295,15 @@ data class AgentState(
     val rosHostname: String?,
     val faults: List<String>,
     val rates: Map<String, Double>,
+    /** R14, see [ChargeController.word]. */
+    val charge: String = "ok",
+    val chargeReason: String? = null,
+    val chargeLastResult: String? = null,
+    val chargeWarningLeftMs: Long? = null,
+    val chargeUnlocked: Boolean = false,
+    val lowBattery: Int? = null,
+    /** R15, [WifiSetup.toJson]: no names, no addresses. */
+    val wifiJson: String = "{}",
 ) {
     val lampWord: String get() = when (lamp) {
         LampState.Off -> "off"
@@ -275,5 +330,11 @@ data class AgentState(
         "ros" to Json.Raw(Json.obj("serial" to serialOk, "hostname" to rosHostname)),
         "controller" to controller,
         "faults" to Json.Raw(Json.arr(faults)),
+        // Added by brief C. Everything above is the contract and stays as it is.
+        "charge" to Json.Raw(Json.obj(
+            "state" to charge, "reason" to chargeReason, "lastResult" to chargeLastResult,
+            "warningMs" to chargeWarningLeftMs, "lowBattery" to lowBattery, "unlocked" to chargeUnlocked,
+        )),
+        "wifi" to Json.Raw(wifiJson),
     )
 }

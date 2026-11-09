@@ -1,0 +1,82 @@
+package com.expiation.robotagent
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.wifi.WifiConfiguration
+import android.net.wifi.WifiManager
+import android.net.wifi.WifiNetworkSuggestion
+import android.os.SystemClock
+import android.provider.Settings
+import com.expiation.robotagent.core.WifiSetup
+
+/**
+ * R15, the head unit's side: list networks, join one, read back what it joined. Never logs a
+ * network name or password.
+ *
+ * Android 11 lets an ordinary app add a network only by asking: [addLegacy] works for a device
+ * owner or system app and returns -1 for us otherwise, and then [askIntent] opens Android's
+ * own "save this network?" dialog for the person at the screen. Both are runbook row AC4.
+ */
+class WifiHead(context: Context) {
+    private val ctx = context.applicationContext
+    private val wm = ctx.getSystemService(WifiManager::class.java)
+
+    /** Without it, Android hides network names: no list, and joins can't be checked by name. */
+    fun canReadNames() = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    val wifiOn: Boolean get() = wm.isWifiEnabled
+
+    /** Networks in range, strongest first. Empty without the location permission. */
+    @Suppress("DEPRECATION")
+    fun scan(): List<String> {
+        if (!canReadNames()) return emptyList()
+        runCatching { wm.startScan() } // throttled by Android; the last results still come back
+        return wm.scanResults.orEmpty().filter { it.SSID.isNotBlank() }.sortedByDescending { it.level }.map { it.SSID }.distinct()
+    }
+
+    /** The network the head unit is on now: (name or null if hidden from us, address or null). */
+    @Suppress("DEPRECATION")
+    fun current(): Pair<String?, String?> {
+        val info = wm.connectionInfo ?: return null to null
+        val ssid = info.ssid?.removeSurrounding("\"")?.takeIf { it.isNotBlank() && it != WifiManager.UNKNOWN_SSID && it != "<unknown ssid>" }
+        val ip = info.ipAddress.takeIf { it != 0 }?.let { "%d.%d.%d.%d".format(it and 0xff, it shr 8 and 0xff, it shr 16 and 0xff, it shr 24 and 0xff) }
+        return ssid to ip
+    }
+
+    /** The old way: works for a device owner or system app on Android 11, otherwise -1. */
+    @Suppress("DEPRECATION")
+    fun addLegacy(ssid: String, password: String): Int {
+        val conf = WifiConfiguration().apply { SSID = "\"$ssid\""; preSharedKey = "\"$password\"" }
+        val id = runCatching { wm.addNetwork(conf) }.getOrDefault(-1)
+        if (id != -1) { wm.disconnect(); wm.enableNetwork(id, true); wm.reconnect() }
+        return id
+    }
+
+    /** Android 11's dialog asking the person at the screen to save and join the network. */
+    fun askIntent(ssid: String, password: String): Intent {
+        val s = WifiNetworkSuggestion.Builder().setSsid(ssid).setWpa2Passphrase(password).build()
+        return Intent(Settings.ACTION_WIFI_ADD_NETWORKS).putParcelableArrayListExtra(Settings.EXTRA_WIFI_NETWORK_LIST, arrayListOf(s))
+    }
+
+    fun canAsk(i: Intent) = i.resolveActivity(ctx.packageManager) != null
+
+    /** Blocks (call off the main thread) until joined to [ssid] with an address, or [timeoutMs]. */
+    @Suppress("DEPRECATION")
+    fun waitFor(ssid: String, netId: Int?, timeoutMs: Long = 30_000): WifiSetup.Head {
+        val until = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < until) {
+            val (name, ip) = current()
+            val onIt = name == ssid || (netId != null && wm.connectionInfo?.networkId == netId)
+            if (onIt && ip != null) return WifiSetup.Head(true, "Joined", ssid = name ?: ssid.takeIf { netId != null }, ip = ip)
+            SystemClock.sleep(500)
+        }
+        val (name, ip) = current()
+        return when {
+            name == null && ip != null && !canReadNames() ->
+                WifiSetup.Head(true, "On a network, but its name is hidden without the location permission", ssid = null, ip = ip)
+            else -> WifiSetup.Head(false, "Didn't join within ${timeoutMs / 1000} s. Check the password")
+        }
+    }
+}

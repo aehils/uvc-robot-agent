@@ -8,6 +8,10 @@
 #   agent state              the full state JSON
 #   agent sensor on|off      switch the person sensor without a run
 #   agent unlock | lock      allow / forbid lamps until the next reboot
+#   agent charge-unlock | charge-lock   allow / forbid idle auto-charge (MOVES THE ROBOT) until the next reboot
+#   agent settings <low%> [point]       POST /v1/settings: low-battery level (floor 20) and the pile's point name
+#   agent pin                set the PIN for Wi-Fi setup on the robot's screen (asked twice, never shown)
+#   agent wifi-perms         let the agent list networks and read the head unit's network name (location permission)
 #   agent uv <secs>          ASKS FIRST. Timed UV run from the laptop, holding the phone lease
 #   agent lease-drop <secs>  ASKS FIRST. UV run, then stop renewing the lease: how fast do lamps go off?
 #   agent kill               kill -9 the agent's main process: the guardian must send OFF
@@ -15,7 +19,7 @@
 #   agent pair               ask the robot for a code, type it in, keep the token for this robot
 #   agent pairing on | off   require tokens (files/require_pairing) / don't
 #   agent stream [secs]      watch WS /v1/stream, one line a second (forever if no secs)
-#   agent preview <page>     show a sign with sample data (READY COUNTDOWN UV_ON PAUSED MOVING ESTOP RUN_DONE UV_OFF NOT_READY), 'cycle', or 'off'
+#   agent preview <page>     show a sign with sample data (READY COUNTDOWN UV_ON PAUSED MOVING TO_CHARGER ESTOP RUN_DONE UV_OFF NOT_READY), 'cycle', or 'off'
 #   agent pull               pull the agent's raw captures and replay them through the core logic
 #   agent restore            stop the agent, relaunch Reeman's app, verify it holds the port
 #   agent remove             uninstall the agent
@@ -56,9 +60,11 @@ try: s=json.load(sys.stdin)
 except Exception: print("agent not answering"); sys.exit()
 l,se,r=s["lamp"],s["sensor"],s["robot"]
 left=(l.get("leftMs") or 0)//1000; cd=(l.get("countdownMs") or 0)//1000
-print("lamp %s left %ss cd %ss unlocked %s | sensor %s mask %02X person %s | batt %s estop %s moving %s | serial %s | faults %s | off: %s" % (
+c,w=s.get("charge") or {},s.get("wifi") or {}
+print("lamp %s left %ss cd %ss unlocked %s | sensor %s mask %02X person %s | batt %s estop %s moving %s | serial %s | faults %s | off: %s | charge %s%s | wifi %s" % (
   l["state"], left, cd, l["unlocked"], se["mode"], se["mask"], se["person"], r["battery"], r["estop"], r["moving"],
-  s["ros"]["serial"], ",".join(s["faults"]) or "none", l["lastOffReason"]))'
+  s["ros"]["serial"], ",".join(s["faults"]) or "none", l["lastOffReason"],
+  c.get("state"), " (%s)" % (c.get("reason") or c.get("lastResult")) if (c.get("reason") or c.get("lastResult")) else "", w.get("state")))'
 }
 confirm() { read -r -p "$1 [y/N] " a; [ "$a" = y ] || { log "not confirmed: stopping lamps"; post /v1/stop '{"reason":"not confirmed"}' >/dev/null; exit 1; }; }
 lamp_on() {  # $1 = lamp ms. Dies unless the agent accepts.
@@ -81,7 +87,7 @@ lease_loop() {  # renew every second while the run lasts; returns when lamp is o
 }
 
 cmd=${1:-}; shift || true
-case "$cmd" in install|start|check|watch|state|sensor|unlock|lock|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream) need_dev ;; esac
+case "$cmd" in install|start|check|watch|state|sensor|unlock|lock|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream) need_dev ;; esac
 case "$cmd" in
   install)
     [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
@@ -107,6 +113,28 @@ case "$cmd" in
   sensor) fwd; log "sensor ${1:-on}: $(post /v1/sensor "{\"on\":$([ "${1:-on}" = on ] && echo true || echo false)}")" ;;
   unlock) A run-as $PKG touch files/lamps_unlocked && log "lamps UNLOCKED until the next reboot" ;;
   lock) A run-as $PKG rm -f files/lamps_unlocked; log "lamps locked" ;;
+  charge-unlock)
+    [ "${AGENT_NO_ADB:-0}" = 1 ] && die "fake agent: restart it with AGENT_CHARGE_UNLOCKED=1"
+    read -r -p "Auto-charge DRIVES the robot by itself when idle and low. Allow it until the next reboot? [y/N] " a
+    [ "$a" = y ] || die "not confirmed"
+    A run-as $PKG touch files/charge_unlocked && log "auto-charge UNLOCKED until the next reboot"
+    ;;
+  charge-lock) A run-as $PKG rm -f files/charge_unlocked; log "auto-charge locked" ;;
+  settings)
+    low=${1:?low-battery percent}; fwd
+    body=$(printf '{"lowBattery":%s' "$(echo "$low" | tr -cd 0-9)")
+    [ -n "${2:-}" ] && body="$body,\"chargePoint\":\"$(echo "$2" | tr -d '"\\')\""
+    log "settings: $(post /v1/settings "$body}")"
+    ;;
+  pin)
+    read -r -s -p "New setup PIN (4-8 digits): " p1; echo
+    read -r -s -p "Again: " p2; echo
+    [ "$p1" = "$p2" ] || die "the two PINs differ"
+    echo "$p1" | grep -Eq '^[0-9]{4,8}$' || die "4 to 8 digits"
+    h=$(printf 'robotagent-pin:%s' "$p1" | shasum -a 256 | cut -d' ' -f1)
+    A "run-as $PKG sh -c 'echo $h > files/setup_pin'" && log "setup PIN set (only its hash is on the robot)"
+    ;;
+  wifi-perms) A pm grant $PKG android.permission.ACCESS_FINE_LOCATION && log "agent may list networks and read the head unit's network name" ;;
   uv)
     secs=${1:?seconds}; fwd
     confirm "Room empty, door closed, camera on the lamps, laptop outside? Start ${secs}s of UV after a 15 s countdown"
@@ -177,5 +205,5 @@ case "$cmd" in
     log "restored: ttyS5 held by $(holder | tr '\n' ' ')"
     ;;
   remove) A am force-stop $PKG; adb -s "$SERIAL" uninstall $PKG | tee -a "$LOG" ;;
-  *) sed -n '2,20p' "$0"; exit 1 ;;
+  *) sed -n '2,24p' "$0"; exit 1 ;;
 esac

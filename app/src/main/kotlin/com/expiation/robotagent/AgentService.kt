@@ -17,15 +17,19 @@ import com.expiation.robotagent.core.Agent
 import com.expiation.robotagent.core.AgentState
 import com.expiation.robotagent.core.Api
 import com.expiation.robotagent.core.Cmd
+import com.expiation.robotagent.core.FilePinStore
+import com.expiation.robotagent.core.FileSettingsStore
 import com.expiation.robotagent.core.FileTokenStore
 import com.expiation.robotagent.core.LampState
 import com.expiation.robotagent.core.LogLine
 import com.expiation.robotagent.core.MiniHttp
 import com.expiation.robotagent.core.Pairing
+import com.expiation.robotagent.core.PinGate
 import com.expiation.robotagent.core.Reply
 import com.expiation.robotagent.core.Say
 import com.expiation.robotagent.core.Source
 import com.expiation.robotagent.core.Tuning
+import com.expiation.robotagent.core.WifiSetup
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -46,7 +50,20 @@ object AgentHub {
     val pairCode = MutableStateFlow<String?>(null)
     /** "required · 2 phones" for the engineering view. */
     val pairingStatus = MutableStateFlow("")
+    /** R15: where Wi-Fi setup is, for its screen. Holds no password. */
+    val wifi = MutableStateFlow<WifiSetup.State>(WifiSetup.State.Idle)
     @Volatile internal var service: AgentService? = null
+
+    /** The setup PIN (R15). [PinGate.Result.NotSet] when the agent isn't running. */
+    fun checkPin(pin: String): PinGate.Result = service?.pin?.check(pin) ?: PinGate.Result.NotSet
+
+    /** Null when setup started (the screen now joins the head unit), else why not. Call off the main thread. */
+    fun wifiBegin(ssid: String, password: String): String? = service?.call { a ->
+        if (a.lamp.session != null) "Not while a UV run is going" else a.wifi.start(ssid, password, SystemClock.elapsedRealtime())
+    } ?: "The agent isn't running"
+
+    fun wifiHeadDone(head: WifiSetup.Head) = service?.post { it.wifi.headDone(head, SystemClock.elapsedRealtime()) }
+    fun wifiReset() = service?.post { it.wifi.reset() }
 
     fun stop(reason: String) = service?.post { it.stop(reason, SystemClock.elapsedRealtime()) }
     fun sensor(on: Boolean) = service?.post { it.setSensorManual(on, SystemClock.elapsedRealtime()) }
@@ -70,10 +87,12 @@ class AgentService : Service() {
     private lateinit var link: SerialLink
     private var http: MiniHttp? = null
     internal lateinit var pairing: Pairing
+    internal lateinit var pin: PinGate
     private var nsd: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
     internal var voice: Voice? = null
     private var lastLampClass: Class<*>? = null
+    private var lastChargeWord = "ok"
     private var lastSpokeOnAt = 0L
     private var lastLogPush = 0L
     private var lastBeat = 0L
@@ -85,7 +104,9 @@ class AgentService : Service() {
         startForeground(1, notification())
         installCrashHandler()
 
-        agent = Agent(Tuning(), wire = { cmd -> link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }, lampsUnlocked = Unlock.isUnlocked(this))
+        agent = Agent(Tuning(), wire = { cmd -> link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }, lampsUnlocked = Unlock.isUnlocked(this),
+            chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")))
+        pin = PinGate(agent.t, FilePinStore(File(filesDir, "setup_pin"))) { SystemClock.elapsedRealtime() }
         link = SerialLink(
             path = PORT,
             captureDir = File(getExternalFilesDir(null), "capture"),
@@ -120,13 +141,24 @@ class AgentService : Service() {
 
     fun post(block: (Agent) -> Unit) = handler.post { block(agent) }
 
+    /** Runs [block] on the agent thread and waits up to 2 s for its answer. Not from the agent thread. */
+    fun <T> call(block: (Agent) -> T): T? {
+        var r: T? = null
+        val done = CountDownLatch(1)
+        handler.post { try { r = block(agent) } finally { done.countDown() } }
+        return if (done.await(2, TimeUnit.SECONDS)) r else null
+    }
+
     private val tick = object : Runnable {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             try {
                 agent.lampsUnlocked = Unlock.isUnlocked(this@AgentService)
+                agent.chargeUnlocked = ChargeUnlock.isUnlocked(this@AgentService)
                 agent.tick(now)
                 speakOnChange(now)
+                speakCharge()
+                AgentHub.wifi.value = agent.wifi.state
                 if (now - lastBeat >= 500) {
                     Heartbeat.write(this@AgentService, alive = true, maybeLit = agent.lamp.maybeLit(now), rosIp = agent.rosIp)
                     lastBeat = now
@@ -156,6 +188,13 @@ class AgentService : Service() {
         } else if (st is LampState.On && now - lastSpokeOnAt > 30_000) {
             v.speak(Say.ON); lastSpokeOnAt = now
         }
+    }
+
+    /** R14: say it out loud before the robot moves off by itself. */
+    private fun speakCharge() {
+        val w = agent.charge.word
+        if (w != lastChargeWord && w == "warning") voice?.speak(Say.chargeWarning(agent.t.chargeWarningMs / 1000))
+        lastChargeWord = w
     }
 
     /** "OFF goes every way" (section 6): also over the navigation computer's web API. */
@@ -271,6 +310,17 @@ object RosHttp {
  */
 object Unlock {
     fun file(c: Context) = File(c.filesDir, "lamps_unlocked")
+    fun isUnlocked(c: Context) = file(c).exists()
+    fun clear(c: Context) { file(c).delete() }
+}
+
+/**
+ * R14: the charge trip moves the robot, so it has its own lock, the same pattern as the lamps:
+ * locked unless the file exists, and every boot deletes it.
+ *   adb -s <serial> shell run-as com.expiation.robotagent touch files/charge_unlocked
+ */
+object ChargeUnlock {
+    fun file(c: Context) = File(c.filesDir, "charge_unlocked")
     fun isUnlocked(c: Context) = file(c).exists()
     fun clear(c: Context) { file(c).delete() }
 }

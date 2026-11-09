@@ -151,6 +151,7 @@ private fun Body(sign: Sign, state: AgentState?) {
             when (sign.page) {
                 Page.PAUSED -> DomeRow(sign.domes)
                 Page.MOVING -> Chevrons()
+                Page.TO_CHARGER -> if (sign.big == null) Chevrons()
                 Page.READY -> ReadyFacts(state)
                 else -> {}
             }
@@ -262,7 +263,7 @@ private fun Pictogram(sign: Sign, modifier: Modifier) {
         when (sign.page) {
             Page.UV_ON, Page.COUNTDOWN -> uvTriangle()
             Page.PAUSED -> uvTriangle(dim = true)
-            Page.MOVING -> cautionTriangle()
+            Page.MOVING, Page.TO_CHARGER -> cautionTriangle()
             Page.ESTOP -> estopButton()
             Page.RUN_DONE, Page.UV_OFF -> uvOff()
             Page.NOT_READY -> infoTriangle()

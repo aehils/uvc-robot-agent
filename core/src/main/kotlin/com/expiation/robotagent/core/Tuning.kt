@@ -48,4 +48,40 @@ data class Tuning(
 
     /** `misspose` is an event; treat position as lost for this long after one. GUESS */
     val lostPositionLatchMs: Long = 30_000L,
+
+    // Idle auto-charge (R14). The trip moves the robot, so it is behind its own lock file.
+    /** Never lower: Reeman's own app goes to charge at 20% (spec section 3). */
+    val lowBatteryFloor: Int = 20,
+    /** Until the phone sends its own: the phone's DEFAULT_LOW_BATTERY. CODE */
+    val lowBatteryDefault: Int = 25,
+    /** The phone's MAX_LOW_BATTERY. CODE */
+    val lowBatteryMax: Int = 70,
+    /** The pile's point name until the phone sends one: the phone's PILE_POINT. CODE */
+    val chargePointDefault: String = "charging_pile",
+    /** No run and no motion this long before a trip, so a phone pausing between moves isn't driven away from. GUESS */
+    val chargeIdleMs: Long = 120_000L,
+    /** Spoken and shown before the robot moves off. Motion or STOP during it calls the trip off. GUESS */
+    val chargeWarningMs: Long = 10_000L,
+    /** No motion this long after the command: the trip failed (maybe a Confirm dialog, runbook row 7). GUESS */
+    val chargeStartMs: Long = 20_000L,
+    /** Moved, then still this long without charging: the trip failed. The phone allows ~5 s between arrival and docking. GUESS */
+    val chargeStallMs: Long = 60_000L,
+    /** The phone's cap on a charge trip (chargeNavStep). CODE */
+    val chargeTripMaxMs: Long = 15 * 60_000L,
+    /** After a failed trip, wait this long before trying again. GUESS */
+    val chargeRetryMs: Long = 10 * 60_000L,
+    /** After STOP calls a trip off, don't start another for this long. GUESS */
+    val chargeSnoozeMs: Long = 10 * 60_000L,
+    /** This close to where it last charged, dock where it is (`dock:start`) instead of driving. The phone's AT_PILE_M. CODE */
+    val atPileMetres: Double = 0.3,
+
+    // Wi-Fi setup (R15)
+    /** For Android to join the head unit (including a person answering Android's "save network?" dialog). GUESS */
+    val wifiHeadTimeoutMs: Long = 90_000L,
+    /** For `wifi:connect success|fail` after `wifi[..]`. GUESS */
+    val wifiNavTimeoutMs: Long = 45_000L,
+    /** For `ip:<ssid>:<address>` after the navigation computer joined. GUESS */
+    val wifiCheckTimeoutMs: Long = 15_000L,
+    val pinTries: Int = 5,
+    val pinLockoutMs: Long = 5 * 60_000L,
 )
