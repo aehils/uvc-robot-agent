@@ -212,9 +212,13 @@ class LampController(private val t: Tuning, private val wire: Wire) {
     /** OFF is still being repeated (R5): a routine waits for that before it drives on. */
     val offPending: Boolean get() = offLeft > 0
 
-    /** For the guardian: could the lamps be lit right now? Errs on yes. */
+    /**
+     * For the guardian: could the lamps be lit right now, or within the next heartbeat? Errs on yes.
+     * A countdown or person-wait counts: ON can go out between two beats, and a crash right after
+     * it would otherwise leave the guardian's last beat saying "not lit".
+     */
     fun maybeLit(now: Long): Boolean =
-        state is LampState.On || offLeft > 0 || (lastOffSentAt?.let { now - it < 3_000 } ?: true)
+        state !is LampState.Off || offLeft > 0 || (lastOffSentAt?.let { now - it < 3_000 } ?: true)
 
     fun remainingMs(now: Long): Long? = when (val st = state) {
         is LampState.On -> (st.endsAt - now).coerceAtLeast(0)

@@ -24,6 +24,16 @@ class LampTest {
         assertEquals(0, s.count(Cmd.IO_HUMAN_SENSOR))
     }
 
+    @Test fun theGuardianTreatsACountdownAsMaybeLit() {
+        val s = Sim().started()
+        s.run(5_000)
+        assertFalse("idle, OFF long since sent", s.agent.lamp.maybeLit(s.now))
+        assertTrue(s.lamp(ms = 20_000, countdown = 10_000).accepted)
+        s.boardAnswersSensor()
+        s.run(1_000)
+        assertTrue("ON may go out before the next heartbeat", s.agent.lamp.maybeLit(s.now))
+    }
+
     @Test fun timedRunGoesOnAfterCountdownAndOffAtTheEnd() {
         val s = Sim().started()
         s.clearSent()
