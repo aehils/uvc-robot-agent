@@ -220,12 +220,48 @@ class ChargeTest {
             assertTrue(k, j.contains(k))
     }
 
+    @Test fun voiceVolumeIsSetFromThePhoneButNeverUnderTheFloor() {
+        val s = Sim(t).started()
+        assertEquals(t.voiceVolumeDefault, s.agent.settings.voiceVolume)
+        val api = Api({ b -> b(s.agent) }, { s.now }, { 0L }, "test")
+        val r = api.handle("POST", "/v1/settings", """{"voiceVolume":45}""")
+        assertEquals(r.json, 200, r.code)
+        assertTrue(r.json, r.json.contains("\"voiceVolume\":45"))
+        api.handle("POST", "/v1/settings", """{"voiceVolume":0}""")
+        assertEquals("never silent", t.voiceVolumeFloor, s.agent.settings.voiceVolume)
+        api.handle("POST", "/v1/settings", """{"voiceVolume":400}""")
+        assertEquals(100, s.agent.settings.voiceVolume)
+        assertEquals(400, api.handle("POST", "/v1/settings", """{"voiceVolume":"loud"}""").code)
+        assertEquals(100, s.agent.settings.voiceVolume)
+        val j = api.handle("GET", "/v1/state", "").json
+        assertTrue(j, j.contains("\"voice\":{\"volume\":100,\"floor\":${t.voiceVolumeFloor}}"))
+    }
+
+    @Test fun theVoiceTestNeverCutsOffAWarning() {
+        val s = Sim(t).started()
+        val api = Api({ b -> b(s.agent) }, { s.now }, { 0L }, "test")
+        assertFalse(s.agent.takeVoiceTest())
+        assertEquals(200, api.handle("POST", "/v1/voice/test", "{}").code)
+        assertTrue(s.agent.takeVoiceTest())
+        assertFalse("once per ask", s.agent.takeVoiceTest())
+        s.lamp(countdown = 5_000)
+        val r = api.handle("POST", "/v1/voice/test", "{}")
+        assertEquals(r.json, 409, r.code)
+        assertFalse(s.agent.takeVoiceTest())
+        val paired = Api({ b -> b(s.agent) }, { s.now }, { 0L }, "test", Pairing(MemoryTokenStore(), required = { true }, now = { s.now }))
+        assertEquals(401, paired.handle("POST", "/v1/voice/test", "{}").code)
+    }
+
     @Test fun settingsSurviveARestart() {
         val f = java.io.File.createTempFile("settings", ".txt").also { it.deleteOnExit() }
         val a = Sim(t, settings = FileSettingsStore(f)).started()
         a.agent.updateSettings("35", "Dock B")
         val b = Sim(t, settings = FileSettingsStore(f)).started()
         assertEquals(Settings(35, "Dock B"), b.agent.settings)
+        b.agent.updateSettings(null, null, voiceVolume = "40")
+        assertEquals(40, Sim(t, settings = FileSettingsStore(f)).started().agent.settings.voiceVolume)
+        f.writeText("lowBattery=35\nchargePoint=Dock B\n")
+        assertEquals("a file from before the voice setting", Settings(35, "Dock B", t.voiceVolumeDefault), FileSettingsStore(f).load(t))
         f.writeText("lowBattery=junk\n")
         assertEquals(Settings.defaults(t), FileSettingsStore(f).load(t))
     }

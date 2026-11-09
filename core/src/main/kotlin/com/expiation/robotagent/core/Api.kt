@@ -80,11 +80,17 @@ class Api(
             val on = Json.field(body, "on") == "true"
             onAgent { a -> a.setSensorManual(on, now()); Reply(200, Json.obj("ok" to true, "on" to on)) }
         }
-        // R14 now; volume and voice later. Unknown fields are ignored.
+        // R14 and the voice's volume (R13). Unknown fields are ignored.
         "POST /v1/settings" -> onAgent { a ->
-            val errors = a.updateSettings(Json.field(body, "lowBattery"), Json.field(body, "chargePoint"), Json.field(body, "controller"))
+            val errors = a.updateSettings(Json.field(body, "lowBattery"), Json.field(body, "chargePoint"), Json.field(body, "controller"),
+                Json.field(body, "voiceVolume"))
             Reply(if (errors.isEmpty()) 200 else 400, Json.obj("ok" to errors.isEmpty(), "reasons" to errors,
-                "lowBattery" to a.settings.lowBattery, "chargePoint" to a.settings.chargePoint))
+                "lowBattery" to a.settings.lowBattery, "chargePoint" to a.settings.chargePoint, "voiceVolume" to a.settings.voiceVolume))
+        }
+        // The robot says its test line at the set volume. Never while lamps or a routine run.
+        "POST /v1/voice/test" -> onAgent { a ->
+            val errors = a.askVoiceTest()
+            Reply(if (errors.isEmpty()) 200 else 409, Json.obj("ok" to errors.isEmpty(), "reasons" to errors))
         }
         // {} puts a code on the robot's screen; {code} trades it for a token.
         "POST /v1/pair" -> {
@@ -168,7 +174,7 @@ class Api(
 
     companion object {
         /** Section 6: tokens for these, and never for STOP, OFF, pairing or reading state. */
-        val NEEDS_TOKEN = setOf("POST /v1/lamp/on", "POST /v1/lease", "POST /v1/sensor", "POST /v1/settings",
+        val NEEDS_TOKEN = setOf("POST /v1/lamp/on", "POST /v1/lease", "POST /v1/sensor", "POST /v1/settings", "POST /v1/voice/test",
             "POST /v1/task/start", "POST /v1/task/resume", "POST /v1/routines/save", "POST /v1/routines/delete")
         const val PAIR_FIRST = "Pair this phone with the robot first"
         private val OK = Reply(200, "{}")

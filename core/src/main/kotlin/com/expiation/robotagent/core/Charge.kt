@@ -2,10 +2,14 @@ package com.expiation.robotagent.core
 
 import java.io.File
 
-/** What the phone may change on the robot (`POST /v1/settings`). Later: volume and voice. */
-data class Settings(val lowBattery: Int, val chargePoint: String) {
+/**
+ * What the phone may change on the robot (`POST /v1/settings`). [voiceVolume] is the spoken
+ * warnings' loudness, in percent of the speech stream's range, never under
+ * [Tuning.voiceVolumeFloor]: the phone can make them quieter, never silent. Later: which voice.
+ */
+data class Settings(val lowBattery: Int, val chargePoint: String, val voiceVolume: Int = DEFAULT_VOICE_VOLUME) {
     /** The new settings and the reasons any field was refused. Unknown fields are ignored. */
-    fun with(t: Tuning, lowBattery: String?, chargePoint: String?): Pair<Settings, List<String>> {
+    fun with(t: Tuning, lowBattery: String?, chargePoint: String?, voiceVolume: String? = null): Pair<Settings, List<String>> {
         val errors = ArrayList<String>()
         var s = this
         if (lowBattery != null) {
@@ -17,11 +21,17 @@ data class Settings(val lowBattery: Int, val chargePoint: String) {
             if (NavToPoint.validPoint(chargePoint)) s = s.copy(chargePoint = chargePoint)
             else errors += "chargePoint isn't a usable point name"
         }
+        if (voiceVolume != null) {
+            val n = voiceVolume.toDoubleOrNull()?.toInt()
+            if (n == null) errors += "voiceVolume must be a number"
+            else s = s.copy(voiceVolume = n.coerceIn(t.voiceVolumeFloor, 100))
+        }
         return s to errors
     }
 
     companion object {
-        fun defaults(t: Tuning) = Settings(t.lowBatteryDefault, t.chargePointDefault)
+        const val DEFAULT_VOICE_VOLUME = 60
+        fun defaults(t: Tuning) = Settings(t.lowBatteryDefault, t.chargePointDefault, t.voiceVolumeDefault)
     }
 }
 
@@ -41,12 +51,12 @@ class FileSettingsStore(private val file: File) : SettingsStore {
         val d = Settings.defaults(t)
         val kv = runCatching { file.readLines() }.getOrDefault(emptyList())
             .filter { '=' in it }.associate { it.substringBefore('=').trim() to it.substringAfter('=').trim() }
-        return d.with(t, kv["lowBattery"], kv["chargePoint"]).first
+        return d.with(t, kv["lowBattery"], kv["chargePoint"], kv["voiceVolume"]).first
     }
 
     override fun save(s: Settings) {
         val tmp = File(file.path + ".tmp")
-        tmp.writeText("lowBattery=${s.lowBattery}\nchargePoint=${s.chargePoint}\n")
+        tmp.writeText("lowBattery=${s.lowBattery}\nchargePoint=${s.chargePoint}\nvoiceVolume=${s.voiceVolume}\n")
         tmp.renameTo(file)
     }
 }

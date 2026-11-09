@@ -69,7 +69,7 @@ object AgentHub {
 
     fun stop(reason: String) = service?.post { it.stop(reason, SystemClock.elapsedRealtime()) }
     fun sensor(on: Boolean) = service?.post { it.setSensorManual(on, SystemClock.elapsedRealtime()) }
-    fun speakTest() = service?.voice?.speak("This is the robot agent speaking. Voice test.")
+    fun speakTest() = service?.voice?.speak(Voice.TEST_LINE)
     /** Engineering view: show a code on the screen for a phone to pair with. */
     fun showPairCode() = service?.pairing?.let { p -> Thread { p.ask() }.start() }
     fun forgetPhones() = service?.pairing?.clear()
@@ -120,7 +120,7 @@ class AgentService : Service() {
         link.start()
         pairing = Pairing(FileTokenStore(File(filesDir, "paired_tokens")), required = { RequirePairing.isOn(this) },
             now = { SystemClock.elapsedRealtime() })
-        voice = Voice(this) { AgentHub.voiceStatus.value = it }
+        voice = Voice(this, volume = { agent.settings.voiceVolume }) { AgentHub.voiceStatus.value = it }
         handler.post(tick)
         startHttp()
         startService(Intent(this, GuardianService::class.java))
@@ -164,6 +164,7 @@ class AgentService : Service() {
                     Thread({ val body = RosHttp.hostname(ip); handler.post { agent.onHostnameHttp(body) } }, "http-hostname").start()
                 }
                 agent.takeNavCancel()?.let { ip -> Thread({ RosHttp.cancelGoal(ip) }, "http-cancel-goal").start() }
+                if (agent.takeVoiceTest()) voice?.speak(Voice.TEST_LINE)
                 speakOnChange(now)
                 speakCharge()
                 AgentHub.wifi.value = agent.wifi.state

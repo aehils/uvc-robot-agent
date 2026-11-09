@@ -56,6 +56,12 @@ data class Tuning(
     val lowBatteryDefault: Int = 25,
     /** The phone's MAX_LOW_BATTERY. CODE */
     val lowBatteryMax: Int = 70,
+
+    // Voice (R13). The phone may set the level (POST /v1/settings), never under the floor.
+    /** Until the phone sends one. GUESS: at the unit's max it was too loud in a hallway (2026-11-09). */
+    val voiceVolumeDefault: Int = Settings.DEFAULT_VOICE_VOLUME,
+    /** Never quieter than this: a warning that can't be heard isn't one. GUESS until a listen on a ward */
+    val voiceVolumeFloor: Int = 30,
     /** The pile's point name until the phone sends one: the phone's PILE_POINT. CODE */
     val chargePointDefault: String = "charging_pile",
     /** No run and no motion this long before a trip, so a phone pausing between moves isn't driven away from. GUESS */

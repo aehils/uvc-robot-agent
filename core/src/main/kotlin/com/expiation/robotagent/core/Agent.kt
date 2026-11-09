@@ -84,6 +84,7 @@ class Agent(
     private var startedAt: Long? = null
     private var hostnameAskedAt: Long? = null
     private var navCancelOwed = false
+    private var voiceTestOwed = false
     /** The navigation computer's network name, from `ip:<ssid>:<address>`. Never logged. */
     var rosSsid: String? = null; private set
     var lastPose: Pair<Double, Double>? = null; private set
@@ -258,14 +259,29 @@ class Agent(
      * `POST /v1/settings`. Any refused field: nothing changes. Otherwise kept on the robot. Returns the
      * refusals. R25: while a routine runs, only the phone holding its lease may change them.
      */
-    fun updateSettings(lowBattery: String?, chargePoint: String?, controller: String? = null): List<String> {
+    fun updateSettings(lowBattery: String?, chargePoint: String?, controller: String? = null, voiceVolume: String? = null): List<String> {
         if (task.run != null && (controller == null || controller != task.controller || task.awaySince != null))
             return listOf("A routine is running: only the phone running it can change settings")
         if (task.awayLatched && controller == null) return listOf(WAIT_FOR_PHONE)
-        val (s, errors) = settings.with(t, lowBattery, chargePoint)
+        val (s, errors) = settings.with(t, lowBattery, chargePoint, voiceVolume)
         if (errors.isEmpty() && s != settings) { settings = s; settingsStore.save(s) }
         return errors
     }
+
+    /**
+     * `POST /v1/voice/test`: the phone asks the robot to say its test line, to judge
+     * [Settings.voiceVolume] by ear. Refused while lamps or a routine run, so a test line can never
+     * cut off a real warning. Returns the refusals; the speaking is the app's, via [takeVoiceTest].
+     */
+    fun askVoiceTest(): List<String> {
+        if (lamp.session != null) return listOf("Not while the lamps are running")
+        if (task.run != null) return listOf("Not while a routine is running")
+        voiceTestOwed = true
+        return emptyList()
+    }
+
+    /** True once per [askVoiceTest]. */
+    fun takeVoiceTest(): Boolean = voiceTestOwed.also { voiceTestOwed = false }
 
     /** A Phase 1 lamp run's lease, or a routine's (R26: a phone coming back takes it again). */
     fun renewLease(controller: String, now: Long): Boolean {
@@ -339,6 +355,8 @@ class Agent(
             chargeWarningLeftMs = (charge.state as? ChargeController.State.Warning)?.let { (it.endsAt - now).coerceAtLeast(0) },
             chargeUnlocked = chargeUnlocked,
             lowBattery = maxOf(settings.lowBattery, t.lowBatteryFloor),
+            voiceVolume = settings.voiceVolume,
+            voiceVolumeFloor = t.voiceVolumeFloor,
             wifiJson = wifi.toJson(),
             taskJson = task.runJson(now),
             reportJson = task.lastReport?.let { TaskReport.toJson(it) },
@@ -440,6 +458,8 @@ data class AgentState(
     val chargeWarningLeftMs: Long? = null,
     val chargeUnlocked: Boolean = false,
     val lowBattery: Int? = null,
+    /** R13: [Settings.voiceVolume]. */
+    val voiceVolume: Int? = null,
     /** R15, [WifiSetup.toJson]: no names, no addresses. */
     val wifiJson: String = "{}",
     /** Phase 2: [TaskEngine.runJson], the last [TaskReport], the drive lock, the R28 switch. */
@@ -451,6 +471,7 @@ data class AgentState(
     val taskLine: String? = null,
     val phoneAway: Boolean = false,
     val chargeWhy: String? = null,
+    val voiceVolumeFloor: Int? = null,
 ) {
     val lampWord: String get() = when (lamp) {
         LampState.Off -> "off"
@@ -483,6 +504,7 @@ data class AgentState(
             "warningMs" to chargeWarningLeftMs, "lowBattery" to lowBattery, "unlocked" to chargeUnlocked,
         )),
         "wifi" to Json.Raw(wifiJson),
+        "voice" to Json.Raw(Json.obj("volume" to voiceVolume, "floor" to voiceVolumeFloor)),
         // Added for Phase 2. Null when no routine runs / none has ended.
         "task" to taskJson?.let { Json.Raw(it) },
         "lastReport" to reportJson?.let { Json.Raw(it) },
