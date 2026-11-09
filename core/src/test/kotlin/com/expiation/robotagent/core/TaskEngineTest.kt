@@ -606,6 +606,8 @@ class TaskEngineTest {
         r.until(90_000) { r.a.charge.state is ChargeController.State.Warning }
         assertTrue(r.sim.now - ended >= t.phoneAwayChargeMs)
         assertEquals("No phone for 60 s", (r.a.charge.state as ChargeController.State.Warning).why)
+        assertNotEquals(Page.TO_CHARGER, Signage.of(r.a.snapshot(r.sim.now, 0)).page)
+        r.until { r.a.charge.state is ChargeController.State.Going }
         assertEquals(Page.TO_CHARGER, Signage.of(r.a.snapshot(r.sim.now, 0)).page)
         r.until { r.sim.charging }
     }

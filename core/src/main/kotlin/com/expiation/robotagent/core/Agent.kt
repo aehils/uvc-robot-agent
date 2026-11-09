@@ -394,7 +394,11 @@ class Agent(
             phoneAwayCarriesOn = t.phoneAwayCarriesOn,
             taskLine = task.screenLine(),
             phoneAway = task.awaySince != null,
-            chargeWhy = (charge.state as? ChargeController.State.Warning)?.why,
+            chargeWhy = when (val trip = charge.state) {
+                is ChargeController.State.Warning -> trip.why
+                is ChargeController.State.Going -> trip.why
+                else -> null
+            },
         )
     }
 

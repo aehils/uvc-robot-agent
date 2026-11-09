@@ -7,7 +7,7 @@ class SignageTest {
     private val r = Samples.ready
 
     @Test fun eachSampleShowsItsPage() {
-        for ((page, st) in Samples.all) assertEquals(page.name, page, Signage.of(st).page)
+        for ((page, st) in Samples.all) assertEquals(page.name, if (page == Page.ESTOP) Page.READY else page, Signage.of(st).page)
         assertEquals(Page.STARTING, Signage.of(null).page)
     }
 
@@ -20,8 +20,29 @@ class SignageTest {
         assertEquals("0:01", sign.big)
     }
 
-    @Test fun estopBeatsCountdownAndMoving() {
-        assertEquals(Page.ESTOP, Signage.of(r.copy(estop = true, moving = true, lamp = LampState.Countdown(0, 1))).page)
+    @Test fun estopDoesNotReplaceARealCountdownWarning() {
+        assertEquals(Page.COUNTDOWN, Signage.of(r.copy(estop = true, moving = true, lamp = LampState.Countdown(0, 1))).page)
+    }
+
+    @Test fun estopIsHeaderStateAndDoesNotInterruptNavigation() {
+        val stopped = r.copy(estop = true, faults = listOf(Fault.ESTOP.name))
+        assertEquals(Page.READY, Signage.of(stopped).page)
+        assertEquals(Signage.of(r).title, Signage.of(stopped).title)
+        assertFalse(Signage.interruptsNavigation(stopped))
+        val ended = stopped.copy(lastOffKind = OffKind.FAULT, lastOffReason = Fault.ESTOP.text, runEndedAgoMs = 1000)
+        assertEquals(Page.READY, Signage.of(ended).page)
+        assertFalse(Signage.interruptsNavigation(ended))
+        assertTrue(Signage.interruptsNavigation(stopped.copy(lamp = LampState.On(0,0))))
+    }
+
+    @Test fun headerPresentationDoesNotRemoveTheEstopLampInterlock() {
+        val sim = Sim().started()
+        sim.setCore(button = 0)
+        sim.run(500)
+        val decision = sim.lamp()
+        assertFalse(decision.accepted)
+        assertTrue(decision.reasons.any { it == Fault.ESTOP.text })
+        assertFalse(sim.cmds().contains(Cmd.LAMP_ON))
     }
 
     @Test fun countdownBeatsMoving() {
@@ -30,9 +51,29 @@ class SignageTest {
     }
 
     @Test fun afterRunPageLastsAMinuteThenReady() {
-        val ended = r.copy(lastOffKind = OffKind.STOPPED, runEndedAgoMs = 59_000)
-        assertEquals(Page.UV_OFF, Signage.of(ended).page)
+        val ended = r.copy(lastOffKind = OffKind.TIME_UP, runEndedAgoMs = 59_000)
+        assertEquals(Page.RUN_DONE, Signage.of(ended).page)
         assertEquals(Page.READY, Signage.of(ended.copy(runEndedAgoMs = 61_000)).page)
+    }
+
+    @Test fun normalStopHasNoDedicatedAftermathPage() {
+        assertEquals(Page.READY,Signage.of(r.copy(lastOffKind=OffKind.STOPPED,runEndedAgoMs=100)).page)
+    }
+
+    @Test fun routineWaitingUsesHomeWhileRealMotionAndUvKeepTheirOwnViews() {
+        val routine=r.copy(taskLine="Ward A · paused")
+        assertEquals(Page.READY,Signage.of(routine).page)
+        assertEquals("ROBOT STATUS",Signage.of(routine).title)
+        assertEquals(Page.MOVING,Signage.of(routine.copy(moving=true)).page)
+        assertEquals(Page.UV_ON,Signage.of(routine.copy(lamp=LampState.On(0,0))).page)
+    }
+
+    @Test fun phoneLossIsAnInterruptionNotACompletion() {
+        val interrupted=r.copy(lastOffKind=OffKind.LOST_PHONE,runEndedAgoMs=100)
+        assertEquals("PHONE CONNECTION LOST",Signage.of(interrupted).title)
+        assertEquals(Page.RUN_DONE,Signage.of(interrupted.copy(lastOffKind=OffKind.TIME_UP)).page)
+        assertFalse(Signage.canShowPairCode(Page.UV_OFF))
+        assertFalse(Signage.canShowPairCode(Page.NOT_READY))
     }
 
     @Test fun lockedAloneIsStillReady() {

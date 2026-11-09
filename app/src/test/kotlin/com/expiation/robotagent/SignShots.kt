@@ -23,7 +23,7 @@ abstract class SignShots(density: Density, dpi: Int) {
     )
 
     @Test fun allPages() {
-        paparazzi.snapshot("WIFI_PIN") { androidx.compose.material3.MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink)) { WifiSetupScreen {} } }
+        paparazzi.snapshot("WIFI_SETUP") { androidx.compose.material3.MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink)) { WifiFrame { WifiNetworkContent() } } }
         paparazzi.snapshot("ENGINEERING") { androidx.compose.material3.MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink)) { Screen({}, {}, {}) } }
         paparazzi.snapshot("BATTERY_NORMAL") { Signboard(Samples.ready.copy(battery = 87, charging = false)) }
         paparazzi.snapshot("BATTERY_CHARGING_LOW") { Signboard(Samples.ready.copy(battery = 19, charging = true)) }

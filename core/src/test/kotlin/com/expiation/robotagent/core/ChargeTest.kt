@@ -34,7 +34,7 @@ class ChargeTest {
         assertTrue("warns before moving", s.state() is ChargeController.State.Warning)
         assertTrue(s.moved().isEmpty())
         val warn = s.agent.snapshot(s.now, 0)
-        assertEquals(Page.TO_CHARGER, Signage.of(warn).page)
+        assertNotEquals("No dedicated pre-move countdown screen", Page.TO_CHARGER, Signage.of(warn).page)
         assertTrue(warn.toJson().contains("\"charge\":{\"state\":\"warning\""))
         s.run(t.chargeWarningMs + 200)
         assertTrue(s.state() is ChargeController.State.Going)

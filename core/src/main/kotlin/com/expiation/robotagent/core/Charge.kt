@@ -81,7 +81,7 @@ class ChargeController(private val t: Tuning, private val wire: Wire, private va
         data object Locked : State
         /** [why]: "Battery low", or why it was asked for (see [request]). */
         data class Warning(val endsAt: Long, val why: String = LOW) : State
-        data class Going(val since: Long, val dockOnly: Boolean, val movedAt: Long? = null) : State
+        data class Going(val since: Long, val dockOnly: Boolean, val movedAt: Long? = null, val why: String = LOW) : State
         data class Failed(val reason: String, val at: Long) : State
         data class Snoozed(val until: Long) : State
     }
@@ -191,10 +191,11 @@ class ChargeController(private val t: Tuning, private val wire: Wire, private va
         val pile = pilePose
         val atPile = pile != null && pose != null && Math.hypot(pile.first - pose.first, pile.second - pose.second) <= t.atPileMetres
         val point = asked?.point ?: settings.chargePoint
+        val why = (state as? State.Warning)?.why ?: asked?.why ?: LOW
         asked = null
         val cmd: Out = if (atPile) Cmd.DOCK_START else NavToPoint(point)
         wire.send(cmd)
-        state = State.Going(now, dockOnly = atPile)
+        state = State.Going(now, dockOnly = atPile, why = why)
         event(now, "going", if (atPile) "Docking where it is (dock:start)" else "Driving to $point")
     }
 

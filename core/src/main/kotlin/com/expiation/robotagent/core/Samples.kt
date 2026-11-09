@@ -21,7 +21,7 @@ object Samples {
         Page.PAUSED to ready.copy(lamp = LampState.PersonWait(180_000, 0), lampLeftMs = 180_000, sensorMode = SensorTracker.Mode.ON,
             sensorMask = 0, person = true, bitAgoMs = mapOf(0x04 to 3_000L, 0x08 to 2_000L), charging = false),
         Page.MOVING to ready.copy(moving = true, charging = false),
-        Page.TO_CHARGER to ready.copy(battery = 19, charging = false, charge = "warning", chargeWarningLeftMs = 8_000,
+        Page.TO_CHARGER to ready.copy(battery = 19, charging = false, charge = "going", chargeWhy = ChargeController.LOW,
             chargeReason = "Battery low: going to charge", lowBattery = 25),
         Page.ESTOP to ready.copy(estop = true, faults = listOf(Fault.LOCKED.name, Fault.ESTOP.name), charging = false),
         Page.RUN_DONE to ready.copy(lastOffKind = OffKind.TIME_UP, lastOffReason = "Time up", runEndedAgoMs = 5_000, charging = false),
