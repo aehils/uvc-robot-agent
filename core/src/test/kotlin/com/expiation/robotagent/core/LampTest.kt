@@ -132,6 +132,40 @@ class LampTest {
         assertEquals(offs, s.count(Cmd.LAMP_OFF))
     }
 
+    /** E9: after a held countdown the sensor's own flag outlasts the quiet wait by ~5 s. */
+    @Test fun lampsLitAfterAQuietCountdownReportNoPersonUntilSomethingMovesAgain() {
+        val t = Tuning(sensorHoldMs = 15_000, countdownQuietMs = 10_000)
+        val s = Sim(t).started()
+        assertTrue(s.lamp(ms = 60_000, countdown = 15_000).accepted)
+        s.boardAnswersSensor()
+        s.run(12_000)
+        s.sensor(0x02); s.run(100); s.sensor(0x00)
+        s.run(2_900)
+        val held = s.agent.snapshot(s.now, 0)
+        assertTrue("held, lamps off: movement is still news", held.person && Fault.PERSON.name in held.faults)
+        s.run(7_200) // 10 s quiet: lit
+        assertTrue(s.agent.lamp.state is LampState.On)
+        assertTrue("the sensor's own flag is still up (the case this is about)", s.agent.sensor.person(s.now))
+        val lit = s.agent.snapshot(s.now, 0)
+        assertFalse("state.person agrees with the lamps", lit.person)
+        assertFalse("no PERSON fault with the lamps on", Fault.PERSON.name in lit.faults)
+        assertTrue(Json.parseOrNull(lit.toJson()).let { (it as Map<*, *>)["sensor"] as Map<*, *> }["person"] == false)
+        assertEquals(Page.UV_ON, Signage.of(lit).page)
+        assertEquals(Say.ON, Say.onEnter(lit.lamp, null, wasRunning = true))
+
+        // R9 unchanged: movement 2 s after lighting, still inside the old 15 s hold, pauses at once.
+        s.run(2_000)
+        val offs = s.count(Cmd.LAMP_OFF)
+        s.sensor(0x01); s.run(100); s.sensor(0x00)
+        val paused = s.agent.lamp.state
+        assertTrue("paused: $paused", paused is LampState.PersonWait && !paused.warned)
+        assertTrue("OFF at once", s.count(Cmd.LAMP_OFF) > offs)
+        val st = s.agent.snapshot(s.now, 0)
+        assertTrue("movement after lighting is reported", st.person && Fault.PERSON.name in st.faults)
+        assertEquals(Page.PAUSED, Signage.of(st).page)
+        assertEquals(Say.PERSON, Say.onEnter(st.lamp, null, wasRunning = true))
+    }
+
     @Test fun movementWithLampsOnThenShortWarningThenTheRest() {
         val s = Sim(Tuning(sensorHoldMs = 15_000, resumeWarningMs = 10_000)).started()
         assertTrue(s.lamp(ms = 60_000, countdown = 10_000).accepted)

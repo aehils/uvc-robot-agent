@@ -221,9 +221,24 @@ class Agent(
             SensorTracker.Mode.NO_ANSWER -> f += Fault.SENSOR_NO_ANSWER
             else -> {}
         }
-        if (sensor.person(now)) f += Fault.PERSON
+        if (personNow(now)) f += Fault.PERSON
         if (charge.active) f += Fault.CHARGE_TRIP
         return f
+    }
+
+    /**
+     * E9: "someone moved", as the lamp rule used it. The sensor holds its flag for
+     * [Tuning.sensorHoldMs] after the last movement, longer than [Tuning.countdownQuietMs], so
+     * once the lamps light after a quiet countdown its flag is still up for a few seconds. That
+     * movement was already waited out: with the lamps on, only movement since they lit counts,
+     * which is exactly what pauses them (R9). The PERSON fault, the state's `person`, the screen
+     * and the voice all read this one answer.
+     */
+    fun personNow(now: Long): Boolean {
+        if (!sensor.person(now)) return false
+        val on = lamp.state as? LampState.On ?: return true
+        val clear = sensor.clearForMs(now) ?: return true
+        return clear < now - on.since
     }
 
     /** R8: the sensor goes on with the countdown, not with the lamps. */
@@ -335,7 +350,7 @@ class Agent(
             lampsUnlocked = lampsUnlocked,
             sensorMode = sensor.mode,
             sensorMask = sensor.mask,
-            person = sensor.person(now),
+            person = personNow(now),
             lastMovementAgoMs = sensor.lastMovementAt?.let { now - it },
             bitAgoMs = sensor.bitLastSeen.mapValues { now - it.value },
             battery = c?.battery,

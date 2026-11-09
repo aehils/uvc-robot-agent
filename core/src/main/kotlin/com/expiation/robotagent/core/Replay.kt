@@ -43,7 +43,7 @@ object Replay {
                 agent.tick(nextTick)
                 val f = agent.faults(nextTick).map { it.name }.toSet() - Fault.LOCKED.name
                 if (f != lastFaults) { out.appendLine("${stamp(nextTick)} faults: ${f.sorted().ifEmpty { listOf("none") }.joinToString(" ")}"); lastFaults = f }
-                val p = agent.sensor.person(nextTick)
+                val p = agent.personNow(nextTick)
                 if (p != lastPerson) { out.appendLine("${stamp(nextTick)} person ${if (p) "YES" else "no"} (mask %02X)".format(agent.sensor.mask)); lastPerson = p }
                 if (agent.sensor.mode != lastMode) { out.appendLine("${stamp(nextTick)} sensor ${agent.sensor.mode}"); lastMode = agent.sensor.mode }
                 nextTick += 100
