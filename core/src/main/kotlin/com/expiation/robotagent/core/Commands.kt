@@ -111,4 +111,7 @@ val Out.moves: Boolean get() = this == Cmd.DOCK_START || this is NavToPoint
 /** Where commands go. The app writes them to /dev/ttyS5; tests record them. */
 fun interface Wire {
     fun send(cmd: Out)
+
+    /** E4: a STOP. Lamp ONs and trips still waiting to be written must now never be ([WriteQueue.stopped]). */
+    fun stopped() {}
 }

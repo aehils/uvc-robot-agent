@@ -25,6 +25,7 @@ import com.expiation.robotagent.core.FileTokenStore
 import com.expiation.robotagent.core.LampState
 import com.expiation.robotagent.core.LogLine
 import com.expiation.robotagent.core.MiniHttp
+import com.expiation.robotagent.core.Out
 import com.expiation.robotagent.core.Pairing
 import com.expiation.robotagent.core.PinGate
 import com.expiation.robotagent.core.Reply
@@ -32,6 +33,7 @@ import com.expiation.robotagent.core.Say
 import com.expiation.robotagent.core.Source
 import com.expiation.robotagent.core.Tuning
 import com.expiation.robotagent.core.WifiSetup
+import com.expiation.robotagent.core.Wire
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -108,7 +110,11 @@ class AgentService : Service() {
         startForeground(1, notification())
         installCrashHandler()
 
-        agent = Agent(Tuning(), wire = { cmd -> link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }, lampsUnlocked = Unlock.isUnlocked(this),
+        val wire = object : Wire {
+            override fun send(cmd: Out) { link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }
+            override fun stopped() = link.stopped()
+        }
+        agent = Agent(Tuning(), wire = wire, lampsUnlocked = Unlock.isUnlocked(this),
             chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")),
             tasksUnlocked = TasksUnlock.isUnlocked(this), taskStore = FileTaskStore(File(filesDir, "tasks")))
         pin = PinGate(agent.t, FilePinStore(File(filesDir, "setup_pin"))) { SystemClock.elapsedRealtime() }

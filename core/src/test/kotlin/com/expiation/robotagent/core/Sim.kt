@@ -5,10 +5,15 @@ class Sim(
     t: Tuning = Tuning(), unlocked: Boolean = true, chargeUnlocked: Boolean = false, settings: SettingsStore = MemorySettingsStore(),
     /** A robot that drives (Phase 2). Without one it never moves, whatever it is sent. */
     val nav: SimNav? = null, tasksUnlocked: Boolean = false, taskStore: TaskStore = MemoryTaskStore(),
+    /** Also gets every command and STOP, as the app's serial queue would ([WriteQueue]). */
+    tap: Wire? = null,
 ) {
     val sent = ArrayList<Pair<Long, Out>>()
     var now = 1_000_000L
-    val agent = Agent(t, Wire { sent += now to it; nav?.onSent(it) }, lampsUnlocked = unlocked, chargeUnlocked = chargeUnlocked,
+    val agent = Agent(t, object : Wire {
+        override fun send(cmd: Out) { sent += now to cmd; nav?.onSent(cmd); tap?.send(cmd) }
+        override fun stopped() { tap?.stopped() }
+    }, lampsUnlocked = unlocked, chargeUnlocked = chargeUnlocked,
         settingsStore = settings, tasksUnlocked = tasksUnlocked, taskStore = taskStore, wall = { 1_793_000_000_000L + now })
     var core = "core_data{0 0 1 100 2}"
     var boardAlive = true

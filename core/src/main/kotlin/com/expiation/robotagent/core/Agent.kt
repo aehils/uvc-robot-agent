@@ -258,6 +258,7 @@ class Agent(
     /** STOP: a routine ended, lamps off, and a charge trip (or its warning) called off. */
     fun stop(reason: String, now: Long) {
         lastNow = now
+        wire.stopped() // E4: first, so nothing queued before the STOP goes out after it
         task.end(reason, robotNow(now))
         lampsOff(reason, now)
         charge.userStop(now)
