@@ -51,7 +51,7 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         startForegroundService(Intent(this, AgentService::class.java))
         preview.value = intent?.getStringExtra("preview")
-        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink, surface = SignColors.Ink, background = SignColors.Calm, onSurface = SignColors.White)) { Root(preview) } }
+        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink, surface = SignColors.Ink, background = SignColors.Calm, onSurface = SignColors.White)) { Root(preview, onExit = ::finishAndRemoveTask) } }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -69,7 +69,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Root(preview: MutableState<String?>) {
+private fun Root(preview: MutableState<String?>, onExit: () -> Unit) {
     val st by AgentHub.state.collectAsStateWithLifecycle()
     var engineering by remember { mutableStateOf(false) }
     var wifi by remember { mutableStateOf(false) }
@@ -83,25 +83,25 @@ private fun Root(preview: MutableState<String?>) {
         if (publicWarning) { engineering = false; wifi = false; preview.value = null }
     }
     when {
-        publicWarning -> Signboard(st)
+        publicWarning -> Signboard(st, onExit = onExit)
         wifi -> WifiSetupScreen(onDone = { wifi = false })
         engineering -> Screen(onDone = { engineering = false }, onPreview = { preview.value = "cycle"; engineering = false },
             onWifi = { wifi = true; engineering = false })
-        p != null -> PreviewBoard(p, onEnd = { preview.value = null })
+        p != null -> PreviewBoard(p, onEnd = { preview.value = null }, onExit = onExit)
         else -> {
             val code by AgentHub.pairCode.collectAsStateWithLifecycle()
-            Signboard(st, pairCode = code, onEngineering = { engineering = true })
+            Signboard(st, pairCode = code, onEngineering = { engineering = true }, onExit = onExit)
         }
     }
 }
 
 /** Sample states drawn on the real screen. */
 @Composable
-private fun PreviewBoard(which: String, onEnd: () -> Unit) {
+private fun PreviewBoard(which: String, onEnd: () -> Unit, onExit: () -> Unit) {
     val pages = Samples.all
     var i by remember(which) { mutableIntStateOf(pages.indexOfFirst { it.first.name == which }.coerceAtLeast(0)) }
     if (which == "cycle") LaunchedEffect(Unit) { while (true) { delay(5_000); i = (i + 1) % pages.size } }
-    Signboard(pages[i].second, preview = true, onEndPreview = onEnd)
+    Signboard(pages[i].second, preview = true, onEndPreview = onEnd, onExit = onExit)
 }
 
 private val Bg = Color(0xFF102D46)

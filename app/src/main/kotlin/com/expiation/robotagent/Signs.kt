@@ -9,13 +9,19 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
+import com.expiation.robotagent.core.Fault
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
@@ -66,7 +72,7 @@ object SignColors {
 }
 
 /** Design unit → real size, set by [Signboard] from the screen's size. */
-private val LocalU = staticCompositionLocalOf { 1f }
+internal val LocalU = staticCompositionLocalOf { 1f }
 
 @Composable private fun u(v: Number): Dp = (v.toFloat() * LocalU.current).dp
 @Composable private fun t(v: Number): TextUnit = (v.toFloat() * LocalU.current).sp
@@ -80,12 +86,13 @@ fun Signboard(
     preview: Boolean = false,
     onEngineering: () -> Unit = {},
     onEndPreview: () -> Unit = {},
+    onExit: () -> Unit = {},
 ) {
     BoxWithConstraints(Modifier.fillMaxSize().background(bodyColor(sign.level))) {
         val scale = minOf(maxWidth.value / 1024f, maxHeight.value / 600f)
         CompositionLocalProvider(LocalU provides scale) {
             Column(Modifier.fillMaxSize().then(pulseBorder(sign))) {
-                StatusBand(state, sign, onEngineering)
+                StatusBand(state, sign, onEngineering, onExit)
                 sign.signalWord?.let { SignalBand(it, sign.level) }
 
                 Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -137,8 +144,13 @@ private fun SignalBand(word: String, level: Level) {
     }
 }
 
+private val MenuPaper = Color(0xFFF4F8FC)
+private val MenuText = Color(0xFF18364D)
+private val MenuMuted = Color(0xFF536A7B)
+private val MenuLine = Color(0xFFD5E1EA)
+
 @Composable
-private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit) {
+private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit, onExit: () -> Unit) {
     var menuOpen by remember(sign.page) { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().height(u(72)).background(SignColors.Ink).padding(horizontal = u(32)), verticalAlignment = Alignment.CenterVertically) {
         Text("UVC ROBOT", color = SignColors.CalmGreen, fontSize = t(22),
@@ -147,28 +159,95 @@ private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit
         Spacer(Modifier.width(u(24)))
         Box {
             Button(onClick = { menuOpen = true }, shape = RoundedCornerShape(u(12)),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF173B58), contentColor = SignColors.White),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF234B69), contentColor = SignColors.White),
+                border = BorderStroke(1.dp, Color(0xFF54758D)),
                 modifier = Modifier.height(u(48))) { Text("☰  Menu", fontSize = t(20)) }
             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false },
-                modifier = Modifier.width(u(340)).background(SignColors.Ink)) {
-                val name = state?.rosHostname ?: "Unknown"
-                val details = listOf("Robot" to name,
-                    "Phone" to if (state?.controller != null) "Connected" else "Not connected",
-                    "Base link" to if (state?.serialOk == true) "Connected" else "No data",
-                    "UV control" to if (state?.lampsUnlocked == true) "Unlocked" else "Locked")
-                details.forEach { (label, value) ->
-                    Text("$label: $value", color = SignColors.White, fontSize = t(18), modifier = Modifier.padding(horizontal = u(20), vertical = u(8)))
-                }
-                state?.faults?.takeIf { it.isNotEmpty() }?.let {
-                    Text("Status: " + it.joinToString(", "), color = SignColors.Grey, fontSize = t(18),
-                        modifier = Modifier.padding(horizontal = u(20), vertical = u(8)))
-                }
-                val warning = sign.level in setOf(Level.CAUTION, Level.WARNING, Level.DANGER, Level.STOP)
-                if (!warning) DropdownMenuItem(text = { Text("Open detailed status", color = SignColors.CalmGreen, fontSize = t(20)) },
-                    onClick = { menuOpen = false; onEngineering() })
-                DropdownMenuItem(text = { Text("Close menu", color = SignColors.White, fontSize = t(20)) }, onClick = { menuOpen = false })
+                shape = RoundedCornerShape(u(20)), containerColor = MenuPaper,
+                tonalElevation = 0.dp, shadowElevation = 16.dp,
+                border = BorderStroke(1.dp, MenuLine),
+                modifier = Modifier.width(u(380))) {
+                RobotMenuContent(state, sign,
+                    onEngineering = { menuOpen = false; onEngineering() },
+                    onExit = { menuOpen = false; onExit() },
+                    onDismiss = { menuOpen = false })
             }
         }
+    }
+}
+
+/** A distinct light surface with status first, then two plainly labelled actions. */
+@Composable
+internal fun RobotMenuContent(state: AgentState?, sign: Sign, onEngineering: () -> Unit, onExit: () -> Unit, onDismiss: () -> Unit) {
+    Column(Modifier.fillMaxWidth().heightIn(max = u(480)).padding(horizontal = u(20), vertical = u(8))) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("ROBOT MENU", color = MenuMuted, fontSize = t(13), fontWeight = FontWeight.Bold,
+                letterSpacing = t(1.5), modifier = Modifier.weight(1f))
+            TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = u(12)),
+                modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Close", color = MenuText, fontSize = t(16), fontWeight = FontWeight.Medium)
+            }
+        }
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+            Text(state?.rosHostname ?: "Robot status", color = MenuText, fontSize = t(23),
+                lineHeight = t(29), fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(u(16)))
+            MenuStatusRow("Base link", if (state?.serialOk == true) "Connected" else "No data", state?.serialOk == true)
+            MenuStatusRow("Phone control", if (state?.controller != null) "Active" else "Not active", state?.controller != null)
+            MenuStatusRow("UV control", if (state?.lampsUnlocked == true) "Unlocked" else "Locked", null)
+            val faults = state?.faults.orEmpty().filter { it != Fault.LOCKED.name }
+            if (faults.isNotEmpty()) {
+                Spacer(Modifier.height(u(8)))
+                Text(faults.take(2).joinToString(" · ") { name ->
+                    runCatching { Fault.valueOf(name).text }.getOrDefault(name.lowercase().replace('_', ' '))
+                }, color = MenuMuted, fontSize = t(15), lineHeight = t(21), maxLines = 3, overflow = TextOverflow.Ellipsis)
+            }
+            Spacer(Modifier.height(u(16)))
+            HorizontalDivider(color = MenuLine)
+            Spacer(Modifier.height(u(12)))
+            val warning = sign.level in setOf(Level.CAUTION, Level.WARNING, Level.DANGER, Level.STOP)
+            if (!warning) {
+                TextButton(onClick = onEngineering, contentPadding = PaddingValues(horizontal = u(12), vertical = u(12)),
+                    shape = RoundedCornerShape(u(12)), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text("Detailed status", color = MenuText, fontSize = t(19), fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text("›", color = MenuMuted, fontSize = t(28))
+                }
+                Spacer(Modifier.height(u(8)))
+            }
+        }
+        Spacer(Modifier.height(u(8)))
+        Button(onClick = onExit, shape = RoundedCornerShape(u(12)),
+            colors = ButtonDefaults.buttonColors(containerColor = MenuText, contentColor = Color.White),
+            contentPadding = PaddingValues(horizontal = u(18), vertical = u(14)),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+            Canvas(Modifier.size(u(22))) {
+                val stroke = size.width * 0.085f
+                drawLine(Color.White, Offset(size.width * .43f, size.height * .16f), Offset(size.width * .16f, size.height * .16f), stroke, StrokeCap.Round)
+                drawLine(Color.White, Offset(size.width * .16f, size.height * .16f), Offset(size.width * .16f, size.height * .84f), stroke, StrokeCap.Round)
+                drawLine(Color.White, Offset(size.width * .16f, size.height * .84f), Offset(size.width * .43f, size.height * .84f), stroke, StrokeCap.Round)
+                drawLine(Color.White, Offset(size.width * .43f, size.height * .5f), Offset(size.width * .88f, size.height * .5f), stroke, StrokeCap.Round)
+                drawLine(Color.White, Offset(size.width * .7f, size.height * .32f), Offset(size.width * .88f, size.height * .5f), stroke, StrokeCap.Round)
+                drawLine(Color.White, Offset(size.width * .7f, size.height * .68f), Offset(size.width * .88f, size.height * .5f), stroke, StrokeCap.Round)
+            }
+            Spacer(Modifier.width(u(12)))
+            Text("Exit app", fontSize = t(20), fontWeight = FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(u(10)))
+        Text("Closes this screen. Robot monitoring continues.", color = MenuMuted, fontSize = t(14),
+            lineHeight = t(20), modifier = Modifier.padding(horizontal = u(2)))
+        Spacer(Modifier.height(u(8)))
+    }
+}
+
+@Composable
+private fun MenuStatusRow(label: String, value: String, connected: Boolean?) {
+    Row(Modifier.fillMaxWidth().padding(vertical = u(7)), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = MenuMuted, fontSize = t(16), modifier = Modifier.weight(1f))
+        if (connected != null) {
+            Box(Modifier.size(u(7)).background(if (connected) Color(0xFF207653) else Color(0xFF879AA8), CircleShape))
+            Spacer(Modifier.width(u(7)))
+        }
+        Text(value, color = MenuText, fontSize = t(16), fontWeight = FontWeight.Medium)
     }
 }
 
