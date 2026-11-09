@@ -4,11 +4,13 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.wifi.SupplicantState
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
 import android.net.wifi.WifiNetworkSuggestion
 import android.os.SystemClock
 import android.provider.Settings
+import com.expiation.robotagent.core.HeadWifi
 import com.expiation.robotagent.core.WifiSetup
 
 /**
@@ -44,6 +46,14 @@ class WifiHead(context: Context) {
         val ip = info.ipAddress.takeIf { it != 0 }?.let { "%d.%d.%d.%d".format(it and 0xff, it shr 8 and 0xff, it shr 16 and 0xff, it shr 24 and 0xff) }
         return ssid to ip
     }
+
+    /** E10: this head unit's signal and band, for the state. Reads no network name. Never throws. */
+    @Suppress("DEPRECATION")
+    fun signal(): HeadWifi = try {
+        val info = if (wm.isWifiEnabled) wm.connectionInfo else null
+        if (info == null) HeadWifi()
+        else HeadWifi.of(connected = info.supplicantState == SupplicantState.COMPLETED, rssi = info.rssi, mhz = info.frequency)
+    } catch (_: Throwable) { HeadWifi() }
 
     /** The old way: works for a device owner or system app on Android 11, otherwise -1. */
     @Suppress("DEPRECATION")

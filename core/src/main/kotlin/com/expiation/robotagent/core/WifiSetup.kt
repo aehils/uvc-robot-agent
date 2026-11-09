@@ -122,7 +122,10 @@ class WifiSetup(private val t: Tuning, private val wire: Wire) {
     }
 
     /** For the phone: no names, no addresses. */
-    fun toJson(): String {
+    fun toJson(): String = Json.obj(*fields().toTypedArray())
+
+    /** The setup's part of `wifi` in the state (E10 adds the head unit's signal next to it). */
+    fun fields(): List<Pair<String, Any?>> {
         val r = (state as? State.Done)?.report
         val word = when (state) {
             State.Idle -> "idle"
@@ -131,7 +134,7 @@ class WifiSetup(private val t: Tuning, private val wire: Wire) {
             is State.Checking -> "checking"
             is State.Done -> "done"
         }
-        return Json.obj("state" to word, "headOk" to r?.head?.ok, "navOk" to r?.navOk, "sameNetwork" to r?.sameNetwork)
+        return listOf("state" to word, "headOk" to r?.head?.ok, "navOk" to r?.navOk, "sameNetwork" to r?.sameNetwork)
     }
 
     companion object {

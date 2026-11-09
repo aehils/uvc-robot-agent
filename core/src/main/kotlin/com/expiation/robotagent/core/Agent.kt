@@ -88,6 +88,8 @@ class Agent(
     /** The navigation computer's network name, from `ip:<ssid>:<address>`. Never logged. */
     var rosSsid: String? = null; private set
     var lastPose: Pair<Double, Double>? = null; private set
+    /** E10: the head unit's own Wi-Fi, from the app ([onHeadWifi]). */
+    var headWifi: HeadWifi = HeadWifi(); private set
     private var sensorManual = false
     private val lastValue = HashMap<String, String>()
     private var lastNow = 0L
@@ -313,6 +315,9 @@ class Agent(
         return l || r
     }
 
+    /** E10: the app's latest WifiManager reading. */
+    fun onHeadWifi(w: HeadWifi) { headWifi = w }
+
     /** Engineering screen: switch the sensor on or off without a run. */
     fun setSensorManual(on: Boolean, now: Long) {
         lastNow = now
@@ -380,7 +385,9 @@ class Agent(
             lowBattery = maxOf(settings.lowBattery, t.lowBatteryFloor),
             voiceVolume = settings.voiceVolume,
             voiceVolumeFloor = t.voiceVolumeFloor,
-            wifiJson = wifi.toJson(),
+            wifiSetup = wifi.fields(),
+            headWifi = headWifi,
+            headWifiWeak = headWifi.weak(t),
             taskJson = task.runJson(now),
             reportJson = task.lastReport?.let { TaskReport.toJson(it) },
             tasksUnlocked = tasksUnlocked,
@@ -483,8 +490,11 @@ data class AgentState(
     val lowBattery: Int? = null,
     /** R13: [Settings.voiceVolume]. */
     val voiceVolume: Int? = null,
-    /** R15, [WifiSetup.toJson]: no names, no addresses. */
-    val wifiJson: String = "{}",
+    /** R15, [WifiSetup.fields]: no names, no addresses. */
+    val wifiSetup: List<Pair<String, Any?>> = emptyList(),
+    /** E10: the head unit's signal and band. No names. */
+    val headWifi: HeadWifi = HeadWifi(),
+    val headWifiWeak: Boolean = false,
     /** Phase 2: [TaskEngine.runJson], the last [TaskReport], the drive lock, the R28 switch. */
     val taskJson: String? = null,
     val reportJson: String? = null,
@@ -526,7 +536,9 @@ data class AgentState(
             "state" to charge, "reason" to chargeReason, "lastResult" to chargeLastResult,
             "warningMs" to chargeWarningLeftMs, "lowBattery" to lowBattery, "unlocked" to chargeUnlocked,
         )),
-        "wifi" to Json.Raw(wifiJson),
+        // Brief C's setup fields, then E10's head-unit signal: {state, headOk, navOk, sameNetwork, rssi, mhz, weak}.
+        "wifi" to Json.Raw(Json.obj(*(wifiSetup + listOf(
+            "rssi" to headWifi.rssi, "mhz" to headWifi.mhz, "weak" to headWifiWeak)).toTypedArray())),
         "voice" to Json.Raw(Json.obj("volume" to voiceVolume, "floor" to voiceVolumeFloor)),
         // Added for Phase 2. Null when no routine runs / none has ended.
         "task" to taskJson?.let { Json.Raw(it) },

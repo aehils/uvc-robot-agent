@@ -29,6 +29,22 @@ Our app for the Reeman UVC robot's head unit. It owns the serial line to the rob
 - **PERSON means movement the lamps care about** (E9): once the lamps light after a quiet countdown, `sensor.person` and the `PERSON` fault are false unless something moves again; movement with the lamps lit still switches them off at once (R9).
 - **Pairing is off** until `agent pairing on` (the file `files/require_pairing`, kept across reboots). Then lamp on, lease, sensor, settings and the voice test need a token, from the phone (Settings, Pair with this robot) or `agent pair`; STOP, OFF and reading state never do. A code on the robot's screen lasts 5 minutes, wrong tries are unlimited and a new code comes at once; tries less than 200 ms apart are turned away, which no person notices but stops guessing by program.
 
+## Phone API
+
+HTTP on port 8765 and `WS /v1/stream` (the same state about 5 times a second). The contract and the full call list are in the private `NEXT_BUILDS.md`, "The agent's API today"; calls are only ever added to.
+
+`GET /v1/state` (`AgentState.toJson()` in `Agent.kt`): `lamp{state, leftMs, countdownMs, confirmed, lastOffReason, unlocked}`, `sensor{mode, person, mask, lastSeenAgoMs, healthy}`, `robot{estop, moving, battery, charging}`, `ros{serial, hostname}`, `controller`, `faults[]`, `charge{…}`, `wifi{…}`, `voice{volume, floor}`, `task`, `lastReport`, `routines{…}`.
+
+`wifi` holds the Wi-Fi setup (`state`, `headOk`, `navOk`, `sameNetwork`) and, since E10, the head unit's own link from Android's WifiManager, read every 2 s:
+
+| Field | Value |
+|---|---|
+| `rssi` | dBm, or `null` when not connected |
+| `mhz` | the channel's frequency in MHz (2412…, 5180…), or `null` |
+| `weak` | `true` when `rssi` ≤ `Tuning.wifiWeakRssi` (−70 dBm, GUESS); `false` when unknown |
+
+No network name and no address, ever. The engineering view shows it as "Head Wi-Fi". The fake agent reports −58 dBm on 5180 MHz; `AGENT_WIFI_RSSI=-77` (or `none`) and `AGENT_WIFI_MHZ` change it.
+
 ## Build and test
 
 ```bash

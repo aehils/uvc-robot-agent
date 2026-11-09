@@ -102,6 +102,8 @@ class AgentService : Service() {
     private var lastSpokeOnAt = 0L
     private var lastLogPush = 0L
     private var lastBeat = 0L
+    private var lastWifiRead = 0L
+    private val headWifi by lazy { WifiHead(this) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -168,6 +170,7 @@ class AgentService : Service() {
                 agent.chargeUnlocked = ChargeUnlock.isUnlocked(this@AgentService)
                 agent.tasksUnlocked = TasksUnlock.isUnlocked(this@AgentService)
                 agent.tick(now)
+                if (now - lastWifiRead >= WIFI_READ_MS) { agent.onHeadWifi(headWifi.signal()); lastWifiRead = now }
                 agent.hostnameToFetch(now)?.let { ip ->
                     Thread({ val body = RosHttp.hostname(ip); handler.post { agent.onHostnameHttp(body) } }, "http-hostname").start()
                 }
@@ -308,6 +311,8 @@ class AgentService : Service() {
         const val PORT = "/dev/ttyS5"
         const val HTTP_PORT = 8765
         const val NSD_WAIT_MS = 15_000L
+        /** E10: how often the head unit's Wi-Fi signal is read for the state. */
+        const val WIFI_READ_MS = 2_000L
     }
 }
 
