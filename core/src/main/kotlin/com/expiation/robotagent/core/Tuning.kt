@@ -38,7 +38,7 @@ data class Tuning(
     // core_data{bumper cliff button battery charger} [CODE: SDK example]. At rest: {0 0 1 100 2} [TESTED]
     /** TESTED 2026-11-06: the third field is 1 released, 0 while the e-stop is pressed. */
     val estopReleasedValue: Int = 1,
-    val chargingValues: Set<Int> = setOf(2),     // 2 while docked and charging [TESTED]; other values UNKNOWN
+    val chargingValues: Set<Int> = setOf(2),     // 2 while docked and charging [TESTED]; 1 off the pile [TESTED 2026-11-09]; others UNKNOWN
 
     // Motion, from nav:pose. TESTED: zero pose change while docked (day-1 and day-2 captures). Thresholds still GUESS.
     // Releasing the e-stop gave one 1 s MOVING blip (2026-11-06): errs safe, left as is.
