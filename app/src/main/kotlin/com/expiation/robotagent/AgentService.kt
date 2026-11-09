@@ -160,6 +160,10 @@ class AgentService : Service() {
                 agent.chargeUnlocked = ChargeUnlock.isUnlocked(this@AgentService)
                 agent.tasksUnlocked = TasksUnlock.isUnlocked(this@AgentService)
                 agent.tick(now)
+                agent.hostnameToFetch(now)?.let { ip ->
+                    Thread({ val body = RosHttp.hostname(ip); handler.post { agent.onHostnameHttp(body) } }, "http-hostname").start()
+                }
+                agent.takeNavCancel()?.let { ip -> Thread({ RosHttp.cancelGoal(ip) }, "http-cancel-goal").start() }
                 speakOnChange(now)
                 speakCharge()
                 AgentHub.wifi.value = agent.wifi.state
@@ -247,7 +251,14 @@ class AgentService : Service() {
             port = HTTP_PORT
             setAttribute("api", "1")
         }
-        handler.postDelayed({
+        // Wait for the hostname (serial or HTTP), up to NSD_WAIT_MS: without it the TXT has no
+        // `host`, and the phone has to ask GET /v1/info for it instead.
+        val askedAt = SystemClock.elapsedRealtime()
+        lateinit var advertise: Runnable
+        advertise = Runnable {
+            if (agent.rosHostname == null && SystemClock.elapsedRealtime() - askedAt < NSD_WAIT_MS) {
+                handler.postDelayed(advertise, 500); return@Runnable
+            }
             agent.rosHostname?.let { info.setAttribute("host", it) }
             val l = object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(s: NsdServiceInfo) {}
@@ -257,7 +268,8 @@ class AgentService : Service() {
             }
             nsdListener = l
             runCatching { m.registerService(info, NsdManager.PROTOCOL_DNS_SD, l) }
-        }, 3_000) // give hostname:get a moment to answer
+        }
+        handler.postDelayed(advertise, 3_000) // give hostname:get a moment to answer
     }
 
     /** R7: a crash sends OFF straight to the port before the process dies. */
@@ -284,6 +296,7 @@ class AgentService : Service() {
         const val TAG = "AgentService"
         const val PORT = "/dev/ttyS5"
         const val HTTP_PORT = 8765
+        const val NSD_WAIT_MS = 15_000L
     }
 }
 
@@ -291,8 +304,40 @@ private object Build {
     fun serialShort(): String = (android.os.Build.MODEL ?: "unit").replace(Regex("[^A-Za-z0-9]"), "").take(12)
 }
 
-/** Navigation computer's web API, used only to send OFF a second way. */
+/** Navigation computer's web API: OFF a second way, and its hostname when serial doesn't give it. */
 object RosHttp {
+    /** POST /cmd/cancel_goal: ends a navigation trip (the e-stop only pauses one). Makes the robot safer. */
+    fun cancelGoal(ip: String) {
+        try {
+            val c = URL("http://$ip/cmd/cancel_goal").openConnection() as HttpURLConnection
+            c.connectTimeout = 1_500; c.readTimeout = 1_500
+            c.requestMethod = "POST"; c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write("{}".toByteArray()) }
+            c.responseCode
+            c.disconnect()
+        } catch (e: Throwable) {
+            Log.w("RosHttp", "http cancel_goal failed: ${e.message}")
+        }
+    }
+
+    /** GET /reeman/hostname: the body (at most 1 KB), or null. Read-only. */
+    fun hostname(ip: String): String? = try {
+        val c = URL("http://$ip/reeman/hostname").openConnection() as HttpURLConnection
+        c.connectTimeout = 1_500; c.readTimeout = 1_500
+        try {
+            if (c.responseCode != 200) null
+            else c.inputStream.use { s ->
+                val buf = ByteArray(1024); var n = 0
+                while (n < buf.size) { val r = s.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+                String(buf, 0, n, Charsets.UTF_8)
+            }
+        } finally { c.disconnect() }
+    } catch (e: Throwable) {
+        Log.w("RosHttp", "hostname failed: ${e.message}")
+        null
+    }
+
     fun lampsOff(ip: String) {
         try {
             val c = URL("http://$ip/cmd/external_power_supply").openConnection() as HttpURLConnection

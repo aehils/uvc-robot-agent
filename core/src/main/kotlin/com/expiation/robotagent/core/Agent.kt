@@ -81,6 +81,9 @@ class Agent(
     var powerOffAt: Long? = null; private set
     var rosHostname: String? = null; private set
     var rosIp: String? = null; private set
+    private var startedAt: Long? = null
+    private var hostnameAskedAt: Long? = null
+    private var navCancelOwed = false
     /** The navigation computer's network name, from `ip:<ssid>:<address>`. Never logged. */
     var rosSsid: String? = null; private set
     var lastPose: Pair<Double, Double>? = null; private set
@@ -91,6 +94,7 @@ class Agent(
     /** On every opening of the port, including a reopen after a serial failure. */
     fun start(now: Long) {
         lastNow = now
+        startedAt = now
         if (lastPhoneAt == null) lastPhoneAt = now
         if (task.run != null) task.end("The serial line was reopened", robotNow(now))
         if (lamp.session != null) { lamp.stop("The serial line was reopened", now, OffKind.FAULT); afterRun() }
@@ -114,7 +118,17 @@ class Agent(
         rates.hit(kind, now)
         when (msg) {
             is Msg.Pose -> { motion.onPose(msg, now); lastPose = msg.x to msg.y }
-            is Msg.Core -> { core = msg; coreAt = now }
+            is Msg.Core -> {
+                val pressed = msg.button != t.estopReleasedValue
+                // The navigation computer only pauses a trip on the e-stop and carries on when it's
+                // released (2026-11-09: the robot drove on 0.5 s after release). Cancel it, whoever
+                // sent it: serial here, and the web API through [takeNavCancel].
+                if (pressed && core?.let { it.button == t.estopReleasedValue } == true) {
+                    out.send(Cmd.NAV_CANCEL)
+                    navCancelOwed = true
+                }
+                core = msg; coreAt = now
+            }
             is Msg.Sensor -> sensor.onMask(msg.mask, now)
             Msg.BoardAlive -> lastBoardAt = now
             is Msg.CheckSensors -> checkSensors = msg.values
@@ -336,9 +350,50 @@ class Agent(
         )
     }
 
+    /**
+     * The navigation computer's address to ask for its hostname over HTTP (`/reeman/hostname`),
+     * or null if there's no need. On our robot the board never answered `hostname:get` (2026-11-09:
+     * `ip:request` answered, `hostname:get` didn't), and without the name the phone can't match the
+     * agent to the robot. Asks once the serial line has had [HOSTNAME_SERIAL_WAIT_MS], then every
+     * [HOSTNAME_RETRY_MS] until a name comes. Answer with [onHostnameHttp].
+     */
+    fun hostnameToFetch(now: Long): String? {
+        if (rosHostname != null) return null
+        val ip = rosIp ?: return null
+        val since = startedAt ?: return null
+        if (now - since < HOSTNAME_SERIAL_WAIT_MS) return null
+        hostnameAskedAt?.let { if (now - it < HOSTNAME_RETRY_MS) return null }
+        hostnameAskedAt = now
+        return ip
+    }
+
+    /**
+     * Once per e-stop press: the navigation computer's address, for `POST /cmd/cancel_goal` (the
+     * call the phone's STOP uses, TESTED), as well as the serial `nav_cancel` ([CODE]) already sent.
+     * Null if nothing is owed or the address isn't known yet.
+     */
+    fun takeNavCancel(): String? {
+        if (!navCancelOwed) return null
+        val ip = rosIp ?: return null
+        navCancelOwed = false
+        return ip
+    }
+
+    /** The body `/reeman/hostname` sent back, or null if the call failed. A serial answer wins. */
+    fun onHostnameHttp(body: String?) {
+        if (rosHostname == null) parseHostname(body)?.let { rosHostname = it }
+    }
+
     companion object {
         const val WAIT_FOR_PHONE = "Waiting for a phone: the last routine ran without one"
+        const val HOSTNAME_SERIAL_WAIT_MS = 3_000L
+        const val HOSTNAME_RETRY_MS = 5_000L
         private val IPV4 = Regex("""\b(\d{1,3}\.){3}\d{1,3}\b""")
+        private val HOSTNAME = Regex("""[A-Za-z0-9][A-Za-z0-9._-]{0,62}""")
+
+        /** `{"hostname":"wbot11u-251022-003-007"}` → the name, or null for anything that isn't a plain hostname. */
+        fun parseHostname(body: String?): String? =
+            ((Json.parseOrNull(body) as? Map<*, *>)?.get("hostname") as? String)?.trim()?.takeIf { HOSTNAME.matches(it) }
 
         /** Faults that make a charge trip unsafe or blind. MOVING isn't one: the trip itself moves. */
         val TRAVEL_BLOCKERS = setOf(Fault.ESTOP, Fault.BUMPER, Fault.CLIFF, Fault.SERIAL_DOWN, Fault.NO_CORE_DATA,
