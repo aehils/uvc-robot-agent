@@ -12,7 +12,7 @@ package com.expiation.robotagent.core
  *       with "didn't move", as it would on a robot showing a Confirm dialog
  *   AGENT_NAV=1 ./gradlew -q :core:fakeAgent                    Phase 2: a robot that drives, on a small map
  *       (Bed 1, Bed 2, Bed 3, charging_pile), routines and charging unlocked. AGENT_SPEED=10 runs it 10× faster;
- *       AGENT_PHONE_AWAY=1 turns on R28's switch (a lost phone doesn't stop a routine)
+ *       AGENT_PHONE_AWAY=0 turns off R28's switch (on by default: a lost phone doesn't stop a routine)
  *
  * The pairing code, which the real robot shows on its screen, is printed here instead.
  */
@@ -60,7 +60,7 @@ fun main() {
     val nav = System.getenv("AGENT_NAV") == "1"
     FakeAgent(requirePairing = required, battery = battery, chargeUnlocked = System.getenv("AGENT_CHARGE_UNLOCKED") == "1", nav = nav,
         speed = System.getenv("AGENT_SPEED")?.toIntOrNull()?.coerceIn(1, 50) ?: 1,
-        t = Tuning(phoneAwayCarriesOn = System.getenv("AGENT_PHONE_AWAY") == "1"))
+        t = Tuning(phoneAwayCarriesOn = System.getenv("AGENT_PHONE_AWAY") != "0")) // the default (on); AGENT_PHONE_AWAY=0 for off
     println("fake agent on :8765, pairing ${if (required) "required" else "not required"}, stream at ws://<this Mac>:8765/v1/stream")
     if (nav) println("map points: " + SimNav.TASK_POINTS.joinToString { it.name } + ", pile charging_pile")
     while (true) Thread.sleep(60_000)

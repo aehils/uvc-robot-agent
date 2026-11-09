@@ -92,8 +92,13 @@ data class Tuning(
     val pinLockoutMs: Long = 5 * 60_000L,
 
     // Phase 2: routines run on the robot (R20–R28). Times marked CODE are the phone's (DriveController).
-    /** R28: a lost phone doesn't stop a routine (R24–R27). OFF until runbook rows 2 and 3 pass: then lamps end at the 5 s lease, as in Phase 1. */
-    val phoneAwayCarriesOn: Boolean = false,
+    /**
+     * R28: a lost phone doesn't stop a routine (R24–R27). ON since 2026-11-09, by the user's
+     * decision, ahead of runbook rows 2 and 3 (the person sensor), which are still open. Off: a
+     * lost phone ends a routine's lamps at the 5 s lease, as in Phase 1. Phase 1 lamp runs keep
+     * the lease either way.
+     */
+    val phoneAwayCarriesOn: Boolean = true,
     /** R27: no phone this long after a routine ends, or while idle, and the robot goes to charge. GUESS */
     val phoneAwayChargeMs: Long = 60_000L,
     /** A stop not reached is tried again for this long, then left out. The phone's TASK_RETRY_MS. CODE */

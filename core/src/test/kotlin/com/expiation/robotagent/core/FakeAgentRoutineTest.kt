@@ -55,7 +55,7 @@ class FakeAgentRoutineTest {
     }
 
     @Test fun switchOffAPhoneLostMidRoutineTurnsTheLampsOffAt5s() {
-        FakeAgent(port = 0, nav = true, speed = speed, say = {}).use { f ->
+        FakeAgent(port = 0, nav = true, speed = speed, say = {}, t = Tuning(phoneAwayCarriesOn = false)).use { f ->
             val phone = Phone(f.port, ::call)
             assertEquals(200, startRoutine(f).first)
             f.until(120_000) { it.agent.lamp.state is LampState.On }

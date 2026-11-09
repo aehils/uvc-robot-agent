@@ -568,8 +568,8 @@ class TaskEngineTest {
     // ------------------------------------------------------------------ phone away (R24–R28)
 
     @Test fun switchOffALostPhoneEndsTheRoutineAt5s() {
-        val r = robot()
-        assertFalse("off by default (R28)", base.phoneAwayCarriesOn)
+        assertTrue("on by default since 2026-11-09 (R28)", base.phoneAwayCarriesOn)
+        val r = robot(Tuning(phoneAwayCarriesOn = false))
         r.start(task(TaskStop("Bed 1", 5), TaskStop("Bed 2", 5)))
         r.until { r.uvOn() }
         r.phoneHere = false
@@ -660,7 +660,7 @@ class TaskEngineTest {
     }
 
     @Test fun switchOffNoPhoneNeverDrivesTheRobotOff() {
-        val r = robot()
+        val r = robot(Tuning(phoneAwayCarriesOn = false))
         r.sim.setCore(charger = 0)
         r.phoneHere = false
         r.run(3 * 60_000)
