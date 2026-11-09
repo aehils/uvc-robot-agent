@@ -84,4 +84,31 @@ data class Tuning(
     val wifiCheckTimeoutMs: Long = 15_000L,
     val pinTries: Int = 5,
     val pinLockoutMs: Long = 5 * 60_000L,
+
+    // Phase 2: routines run on the robot (R20–R28). Times marked CODE are the phone's (DriveController).
+    /** R28: a lost phone doesn't stop a routine (R24–R27). OFF until runbook rows 2 and 3 pass: then lamps end at the 5 s lease, as in Phase 1. */
+    val phoneAwayCarriesOn: Boolean = false,
+    /** R27: no phone this long after a routine ends, or while idle, and the robot goes to charge. GUESS */
+    val phoneAwayChargeMs: Long = 60_000L,
+    /** A stop not reached is tried again for this long, then left out. The phone's TASK_RETRY_MS. CODE */
+    val taskRetryMs: Long = 30_000L,
+    /** Between tries. The phone's TASK_RETRY_GAP_MS. CODE */
+    val taskRetryGapMs: Long = 5_000L,
+    /** % over the low-battery level a routine needs to start. The phone's TASK_START_MARGIN. CODE */
+    val taskStartMargin: Int = 5,
+    /** This close to a point counts as there. The phone's ARRIVED_M. GUESS */
+    val arrivedMetres: Double = 0.3,
+    /** No motion this long after `nav_point[..]`: the trip failed. GUESS */
+    val tripStartMs: Long = 20_000L,
+    /** Moved, then still this long short of the point: the trip failed. The robot can wait for a doorway. GUESS */
+    val tripStallMs: Long = 60_000L,
+    /** No `nav_result`, but still this long after moving and within [arrivedMetres]: arrived. GUESS */
+    val tripSettleMs: Long = 3_000L,
+    /** The longest one trip may take. GUESS */
+    val tripMaxMs: Long = 15 * 60_000L,
+    /**
+     * After `dock:stop` on the pile, before `nav_point[..]`. UNKNOWN: whether `nav_point` from the pile
+     * pulls away by itself (the phone drives 0.3 m forward first; that command isn't on our allowlist).
+     */
+    val undockSettleMs: Long = 3_000L,
 )

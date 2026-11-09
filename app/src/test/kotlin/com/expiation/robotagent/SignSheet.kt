@@ -20,7 +20,7 @@ import org.junit.Test
 class SignSheet {
     @get:Rule val paparazzi = Paparazzi(
         deviceConfig = DeviceConfig.NEXUS_7.copy(
-            screenWidth = 3 * 1024 + 4 * 24, screenHeight = 3 * (600 + 44) + 4 * 24, xdpi = 160, ydpi = 160,
+            screenWidth = 3 * 1024 + 4 * 24, screenHeight = 4 * (600 + 44) + 5 * 24, xdpi = 160, ydpi = 160,
             density = Density.MEDIUM, orientation = ScreenOrientation.LANDSCAPE, softButtons = false,
         ),
         showSystemUi = false,

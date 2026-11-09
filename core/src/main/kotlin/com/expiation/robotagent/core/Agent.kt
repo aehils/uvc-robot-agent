@@ -23,23 +23,33 @@ class RateMeter(private val windowMs: Long = 5_000) {
  */
 class Agent(
     val t: Tuning = Tuning(),
-    wire: Wire,
+    private val wire: Wire,
     /** Lamps stay locked unless the robot carries the unlock file (see the app). */
     var lampsUnlocked: Boolean = false,
     /** R14: the charge trip moves the robot, so it has its own lock file, like the lamps. */
     var chargeUnlocked: Boolean = false,
     private val settingsStore: SettingsStore = MemorySettingsStore(),
+    /** Phase 2: routines drive the robot, so they have their own lock file (`files/tasks_unlocked`). */
+    var tasksUnlocked: Boolean = false,
+    taskStore: TaskStore = MemoryTaskStore(),
+    /** ms since 1970, for reports. */
+    private val wall: () -> Long = { System.currentTimeMillis() },
 ) {
     private val log = ArrayDeque<LogLine>()
-    private val out = Wire { cmd ->
+    private var cachedLog: List<LogLine>? = null
+
+    /** A wire whose commands that move the robot go only while [unlocked]. Each mover has its own lock. */
+    private fun guarded(lock: String, unlocked: () -> Boolean) = Wire { cmd ->
         check(!Cmd.forbidden(cmd.text))
-        if (cmd.moves && !chargeUnlocked) {
-            addLog(lastNow, true, "NOT SENT (charge locked): ${cmd.shown}", "refused")
+        if (cmd.moves && !unlocked()) {
+            addLog(lastNow, true, "NOT SENT ($lock locked): ${cmd.shown}", "refused")
             return@Wire
         }
         wire.send(cmd)
         addLog(lastNow, true, Messages.mask(cmd.shown), "sent") // never cmd.text: it may hold a Wi-Fi password
     }
+    private val out = guarded("charge") { chargeUnlocked }
+    private val taskOut = guarded("routines") { tasksUnlocked }
 
     val decoder = FrameDecoder()
     val sensor = SensorTracker(t)
@@ -49,6 +59,18 @@ class Agent(
     val charge = ChargeController(t, out) { now -> lampsOff("Going to charge", now) }
     val wifi = WifiSetup(t, out)
     var settings: Settings = settingsStore.load(t); private set
+    val task = TaskEngine(t, taskOut, taskStore, object : TaskHost {
+        override val lamp get() = this@Agent.lamp
+        override val charge get() = this@Agent.charge
+        override val tasksUnlocked get() = this@Agent.tasksUnlocked
+        override fun lampOn(forMs: Long, countdownMs: Long, controller: String, requestId: String, now: Long) =
+            requestLamp(forMs, countdownMs, Source.TASK, controller, requestId, now)
+        override fun lampsOff(reason: String, now: Long, kind: OffKind) = this@Agent.lampsOff(reason, now, kind)
+        override fun goCharge(why: String, point: String?, now: Long) = charge.request(why, point, now)
+    })
+    /** Any call from a phone or the laptop (R27: "no phone"). */
+    var lastPhoneAt: Long? = null; private set
+    private var awayChargeAsked = false
 
     var lastFrameAt: Long? = null; private set
     var lastBoardAt: Long? = null; private set
@@ -69,6 +91,8 @@ class Agent(
     /** On every opening of the port, including a reopen after a serial failure. */
     fun start(now: Long) {
         lastNow = now
+        if (lastPhoneAt == null) lastPhoneAt = now
+        if (task.run != null) task.end("The serial line was reopened", robotNow(now))
         if (lamp.session != null) { lamp.stop("The serial line was reopened", now, OffKind.FAULT); afterRun() }
         lamp.start(now)                 // R6: OFF first
         out.send(Cmd.IO_CLOSE_ALL)      // a known IO mode, as Reeman's home screen leaves it
@@ -95,6 +119,7 @@ class Agent(
             Msg.BoardAlive -> lastBoardAt = now
             is Msg.CheckSensors -> checkSensors = msg.values
             Msg.Misspose -> lastMissposeAt = now
+            is Msg.NavResult -> task.onNavResult(msg, now)
             Msg.PowerOff -> {
                 powerOffAt = now
                 lamp.stop("Power button pressed", now, OffKind.FAULT)
@@ -124,10 +149,40 @@ class Agent(
         val wasRunning = lamp.session != null
         lamp.tick(now, faults(now), sensor.clearForMs(now))
         if (wasRunning && lamp.session == null) afterRun()
+        task.tick(robotNow(now))
         val c = core.takeIf { coreAt.let { at -> at != null && now - at <= t.coreStaleMs } }
-        charge.tick(now, c?.battery, c?.let { it.charger in t.chargingValues }, idle = lamp.session == null, moving = motion.moving,
+        val charging = c?.let { it.charger in t.chargingValues }
+        noPhoneCharge(now, charging)
+        charge.tick(now, c?.battery, charging, idle = lamp.session == null && !task.holdsRobot, moving = motion.moving,
             blockers = faults(now).filter { it in TRAVEL_BLOCKERS }, unlocked = chargeUnlocked, settings = settings, pose = lastPose)
         wifi.tick(now)
+    }
+
+    /**
+     * R27, only with [Tuning.phoneAwayCarriesOn]: no phone for [Tuning.phoneAwayChargeMs] after a
+     * routine ends, or while idle, and the robot goes to charge. Once each time the phone goes quiet.
+     */
+    private fun noPhoneCharge(now: Long, charging: Boolean?) {
+        if (!t.phoneAwayCarriesOn || awayChargeAsked || charging != false) return
+        if (lamp.session != null || task.run != null || charge.active) return
+        val quietSince = maxOf(lastPhoneAt ?: now, task.endedAt ?: Long.MIN_VALUE)
+        if (now - quietSince < t.phoneAwayChargeMs) return
+        awayChargeAsked = true
+        charge.request("No phone for ${t.phoneAwayChargeMs / 1000} s", null, now)
+    }
+
+    /** Every call on the phone link. [controller]: a phone that said who it is (R25: it's back). */
+    fun phoneSeen(now: Long, controller: String? = null) {
+        lastPhoneAt = now
+        awayChargeAsked = false
+        if (controller != null) task.phoneBack()
+    }
+
+    /** The robot as the task engine sees it this tick. */
+    fun robotNow(now: Long): RobotNow {
+        val c = core.takeIf { coreAt.let { at -> at != null && now - at <= t.coreStaleMs } }
+        return RobotNow(now, wall(), faults(now), motion.moving, c?.battery, c?.let { it.charger in t.chargingValues }, lastPose,
+            maxOf(settings.lowBattery, t.lowBatteryFloor))
     }
 
     /** Everything that stops or refuses lamps right now. */
@@ -159,33 +214,51 @@ class Agent(
     /** R8: the sensor goes on with the countdown, not with the lamps. */
     fun requestLamp(lampMs: Long, countdownMs: Long, source: Source, controller: String?, requestId: String, now: Long): Decision {
         lastNow = now
+        // A routine's runs are its own (R25: and nothing new while its phone is away).
+        if (source != Source.TASK) {
+            if (task.holdsRobot) return Decision(false, listOf("A routine is running"), requestId)
+            if (task.awayLatched) return Decision(false, listOf(WAIT_FOR_PHONE), requestId)
+        }
         val blockers = faults(now).filter { it != Fault.SENSOR_OFF && it != Fault.SENSOR_NO_ANSWER }
         val d = lamp.requestOn(lampMs, countdownMs, source, controller, requestId, blockers, now)
         if (d.accepted && lamp.session?.requestId == requestId) armSensor(now)
         return d
     }
 
-    /** STOP: lamps off, and a charge trip (or its warning) called off. */
+    /** STOP: a routine ended, lamps off, and a charge trip (or its warning) called off. */
     fun stop(reason: String, now: Long) {
+        lastNow = now
+        task.end(reason, robotNow(now))
         lampsOff(reason, now)
         charge.userStop(now)
     }
 
-    private fun lampsOff(reason: String, now: Long) {
+    private fun lampsOff(reason: String, now: Long, kind: OffKind = OffKind.STOPPED) {
         lastNow = now
         val wasRunning = lamp.session != null
-        lamp.stop(reason, now)
+        lamp.stop(reason, now, kind)
         if (wasRunning) afterRun()
     }
 
-    /** `POST /v1/settings`. Any refused field: nothing changes. Otherwise kept on the robot. Returns the refusals. */
-    fun updateSettings(lowBattery: String?, chargePoint: String?): List<String> {
+    /**
+     * `POST /v1/settings`. Any refused field: nothing changes. Otherwise kept on the robot. Returns the
+     * refusals. R25: while a routine runs, only the phone holding its lease may change them.
+     */
+    fun updateSettings(lowBattery: String?, chargePoint: String?, controller: String? = null): List<String> {
+        if (task.run != null && (controller == null || controller != task.controller || task.awaySince != null))
+            return listOf("A routine is running: only the phone running it can change settings")
+        if (task.awayLatched && controller == null) return listOf(WAIT_FOR_PHONE)
         val (s, errors) = settings.with(t, lowBattery, chargePoint)
         if (errors.isEmpty() && s != settings) { settings = s; settingsStore.save(s) }
         return errors
     }
 
-    fun renewLease(controller: String, now: Long) = lamp.renewLease(controller, now)
+    /** A Phase 1 lamp run's lease, or a routine's (R26: a phone coming back takes it again). */
+    fun renewLease(controller: String, now: Long): Boolean {
+        val l = lamp.renewLease(controller, now)
+        val r = task.renew(controller, now)
+        return l || r
+    }
 
     /** Engineering screen: switch the sensor on or off without a run. */
     fun setSensorManual(on: Boolean, now: Long) {
@@ -209,15 +282,17 @@ class Agent(
         if (!sensorManual) disarmSensor()
     }
 
-    fun logLines(): List<LogLine> = log.toList()
+    fun logLines(): List<LogLine> = cachedLog ?: log.toList().also { cachedLog = it }
 
     private fun addLog(now: Long, isOut: Boolean, text: String, kind: String) {
+        cachedLog = null
         log.addLast(LogLine(now, isOut, text, kind))
         while (log.size > 400) log.removeFirst()
     }
 
     fun snapshot(now: Long, wallMs: Long): AgentState {
         val c = core
+        val currentFaults = faults(now)
         return AgentState(
             wallMs = wallMs,
             lamp = lamp.state,
@@ -237,12 +312,12 @@ class Agent(
             charging = c?.let { it.charger in t.chargingValues },
             estop = c?.let { it.button != t.estopReleasedValue },
             moving = motion.moving,
-            serialOk = Fault.SERIAL_DOWN !in faults(now),
+            serialOk = Fault.SERIAL_DOWN !in currentFaults,
             framesGood = decoder.good,
             framesBad = decoder.badChecksum,
             junkBytes = decoder.junkBytes,
             rosHostname = rosHostname,
-            faults = faults(now).map { it.name },
+            faults = currentFaults.map { it.name },
             rates = rates.rates(now),
             charge = charge.word,
             chargeReason = charge.reason,
@@ -251,10 +326,18 @@ class Agent(
             chargeUnlocked = chargeUnlocked,
             lowBattery = maxOf(settings.lowBattery, t.lowBatteryFloor),
             wifiJson = wifi.toJson(),
+            taskJson = task.runJson(now),
+            reportJson = task.lastReport?.let { TaskReport.toJson(it) },
+            tasksUnlocked = tasksUnlocked,
+            phoneAwayCarriesOn = t.phoneAwayCarriesOn,
+            taskLine = task.screenLine(),
+            phoneAway = task.awaySince != null,
+            chargeWhy = (charge.state as? ChargeController.State.Warning)?.why,
         )
     }
 
     companion object {
+        const val WAIT_FOR_PHONE = "Waiting for a phone: the last routine ran without one"
         private val IPV4 = Regex("""\b(\d{1,3}\.){3}\d{1,3}\b""")
 
         /** Faults that make a charge trip unsafe or blind. MOVING isn't one: the trip itself moves. */
@@ -304,6 +387,15 @@ data class AgentState(
     val lowBattery: Int? = null,
     /** R15, [WifiSetup.toJson]: no names, no addresses. */
     val wifiJson: String = "{}",
+    /** Phase 2: [TaskEngine.runJson], the last [TaskReport], the drive lock, the R28 switch. */
+    val taskJson: String? = null,
+    val reportJson: String? = null,
+    val tasksUnlocked: Boolean = false,
+    val phoneAwayCarriesOn: Boolean = false,
+    /** For the robot's screen: [TaskEngine.screenLine], and R24's "phone away". */
+    val taskLine: String? = null,
+    val phoneAway: Boolean = false,
+    val chargeWhy: String? = null,
 ) {
     val lampWord: String get() = when (lamp) {
         LampState.Off -> "off"
@@ -336,5 +428,9 @@ data class AgentState(
             "warningMs" to chargeWarningLeftMs, "lowBattery" to lowBattery, "unlocked" to chargeUnlocked,
         )),
         "wifi" to Json.Raw(wifiJson),
+        // Added for Phase 2. Null when no routine runs / none has ended.
+        "task" to taskJson?.let { Json.Raw(it) },
+        "lastReport" to reportJson?.let { Json.Raw(it) },
+        "routines" to Json.Raw(Json.obj("unlocked" to tasksUnlocked, "phoneAwayCarriesOn" to phoneAwayCarriesOn)),
     )
 }

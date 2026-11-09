@@ -31,15 +31,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private val Bg = Color(0xFF101418)
-private val Panel = Color(0xFF1C232B)
-private val Green = Color(0xFF2E9E5B)
+private val Bg = Color(0xFF102D46)
+private val Panel = Color(0xFF173B58)
+private val Green = Color(0xFF236B91)
 private val Amber = Color(0xFFE0A100)
-private val Red = Color(0xFFD03030)
-private val Dim = Color(0xFF8A96A3)
+private val Red = Color(0xFFC8102E)
+private val Dim = Color(0xFFB6CADA)
 
 /**
- * R15 on the robot's screen, behind the setup PIN. STOP stays on screen throughout. The
+ * R15 on the robot's screen, behind the setup PIN. The physical emergency stop remains available. The
  * password lives only in this screen's state until Join, and is cleared from it at once.
  */
 @Composable
@@ -49,10 +49,7 @@ fun WifiSetupScreen(onDone: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Wi-Fi setup", fontSize = 40.sp, fontWeight = FontWeight.Black, color = Color.White, modifier = Modifier.weight(1f))
             Button(onClick = { AgentHub.wifiReset(); onDone() }, modifier = Modifier.padding(end = 12.dp)) { Text("Done", fontSize = 20.sp) }
-            Button(onClick = { AgentHub.stop("STOP on the robot's screen") }, colors = ButtonDefaults.buttonColors(containerColor = Red),
-                shape = RoundedCornerShape(16.dp), modifier = Modifier.size(width = 200.dp, height = 88.dp)) {
-                Text("STOP", fontSize = 40.sp, fontWeight = FontWeight.Black)
-            }
+
         }
         Spacer(Modifier.height(10.dp))
         if (open) WifiPick() else PinPad(onOk = { open = true })
@@ -88,7 +85,7 @@ private fun PinPad(onOk: () -> Unit) {
                             else -> if (pin.length < 8) pin += k
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = if (k == '✓') Green else Panel),
+                    colors = ButtonDefaults.buttonColors(containerColor = if (k == '✓') Green else Panel, contentColor = Color.White),
                     modifier = Modifier.size(width = 110.dp, height = 84.dp),
                 ) { Text(k.toString(), fontSize = 34.sp, fontWeight = FontWeight.Bold) }
             }
@@ -172,7 +169,7 @@ private fun WifiPick() {
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth())
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { join() }, enabled = !busy && st !is WifiSetup.State.Done, colors = ButtonDefaults.buttonColors(containerColor = Green)) {
+                Button(onClick = { join() }, enabled = !busy && st !is WifiSetup.State.Done, colors = ButtonDefaults.buttonColors(containerColor = Green, contentColor = Color.White)) {
                     Text("Join head unit, then navigation", fontSize = 18.sp)
                 }
                 if (st is WifiSetup.State.Done) OutlinedButton(onClick = { AgentHub.wifiReset(); error = null }) { Text("Set up again") }

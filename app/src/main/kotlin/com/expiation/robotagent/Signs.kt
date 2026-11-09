@@ -1,6 +1,7 @@
 package com.expiation.robotagent
 
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -13,6 +14,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
@@ -20,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -44,7 +48,7 @@ import com.expiation.robotagent.core.Tuning
 /*
  * The robot's public screen: one full-screen sign at a time (R12). Sizes are in "design
  * units" for a 1024×600 screen and scale with the real one, because the head unit's
- * density isn't known yet. Colours follow safety signs: red DANGER, orange WARNING,
+ * density isn't known yet. Everyday states use navy and ice blue. Hazard colours are reserved: red DANGER, orange WARNING,
  * yellow CAUTION. Motion is a slow pulse only, never a fast flash.
  */
 
@@ -54,10 +58,10 @@ object SignColors {
     val CautionYellow = Color(0xFFFFD100)
     val UvViolet = Color(0xFF8E5CFF)
     val Black = Color(0xFF0B0B0C)
-    val Ink = Color(0xFF15191E)
-    val Calm = Color(0xFF0F1D16)
-    val CalmGreen = Color(0xFF2FB36B)
-    val Grey = Color(0xFF9AA4AE)
+    val Ink = Color(0xFF102D46)
+    val Calm = Color(0xFF102D46)
+    val CalmGreen = Color(0xFFA9DEFF)
+    val Grey = Color(0xFFB6CADA)
     val White = Color.White
 }
 
@@ -74,7 +78,6 @@ fun Signboard(
     sign: Sign = Signage.of(state),
     pairCode: String? = null,
     preview: Boolean = false,
-    onStop: () -> Unit = {},
     onEngineering: () -> Unit = {},
     onEndPreview: () -> Unit = {},
 ) {
@@ -82,15 +85,18 @@ fun Signboard(
         val scale = minOf(maxWidth.value / 1024f, maxHeight.value / 600f)
         CompositionLocalProvider(LocalU provides scale) {
             Column(Modifier.fillMaxSize().then(pulseBorder(sign))) {
+                StatusBand(state, sign, onEngineering)
                 sign.signalWord?.let { SignalBand(it, sign.level) }
-                Box(Modifier.weight(1f).fillMaxWidth()) { Body(sign, state) }
-                BottomBar(state, sign, onStop, onEngineering)
+
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if (pairCode != null && Signage.canShowPairCode(sign.page)) PairingBody(pairCode, sign)
+                    else Body(sign, state)
+                }
             }
-            // Over the body only: the bottom bar, and STOP, stay uncovered.
-            if (pairCode != null && Signage.canShowPairCode(sign.page)) PairCodeOverlay(pairCode)
+            // Preview is deliberately marked and can be dismissed.
             if (preview) {
                 Text("PREVIEW", color = SignColors.Black, fontSize = t(20), fontWeight = FontWeight.Black,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(u(10))
+                    modifier = Modifier.align(Alignment.BottomStart).padding(u(10))
                         .background(SignColors.White, RoundedCornerShape(u(6)))
                         .combinedClickable(onClick = onEndPreview).padding(horizontal = u(10), vertical = u(4)))
             }
@@ -106,7 +112,7 @@ private fun bodyColor(l: Level) = when (l) {
     Level.INFO -> SignColors.Ink
 }
 
-/** UV on: the whole screen edge breathes red, once a second. */
+/** UV on: the screen edge breathes red over a two-second cycle. */
 @Composable
 private fun pulseBorder(sign: Sign): Modifier {
     if (sign.page != Page.UV_ON) return Modifier
@@ -122,137 +128,200 @@ private fun SignalBand(word: String, level: Level) {
         Level.WARNING -> SignColors.WarningOrange to SignColors.Black
         else -> SignColors.CautionYellow to SignColors.Black
     }
-    Row(Modifier.fillMaxWidth().height(u(92)).background(bg), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().height(u(76)).background(bg), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
-        AlertSymbol(Modifier.size(u(66)), triangle = if (level == Level.DANGER) SignColors.White else SignColors.Black,
+        AlertSymbol(Modifier.size(u(48)), triangle = if (level == Level.DANGER) SignColors.White else SignColors.Black,
             mark = bg)
         Spacer(Modifier.width(u(18)))
-        Text(word, color = fg, fontSize = t(64), fontWeight = FontWeight.Black, letterSpacing = t(6))
+        Text(word, color = fg, fontSize = t(42), fontWeight = FontWeight.Bold, letterSpacing = t(4))
     }
+}
+
+@Composable
+private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit) {
+    var menuOpen by remember(sign.page) { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().height(u(72)).background(SignColors.Ink).padding(horizontal = u(32)), verticalAlignment = Alignment.CenterVertically) {
+        Text("UVC ROBOT", color = SignColors.CalmGreen, fontSize = t(22),
+            fontWeight = FontWeight.Bold, letterSpacing = t(3), modifier = Modifier.weight(1f))
+        BatteryIndicator(state)
+        Spacer(Modifier.width(u(24)))
+        Box {
+            Button(onClick = { menuOpen = true }, shape = RoundedCornerShape(u(12)),
+                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF173B58), contentColor = SignColors.White),
+                modifier = Modifier.height(u(48))) { Text("☰  Menu", fontSize = t(20)) }
+            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false },
+                modifier = Modifier.width(u(340)).background(SignColors.Ink)) {
+                val name = state?.rosHostname ?: "Unknown"
+                val details = listOf("Robot" to name,
+                    "Phone" to if (state?.controller != null) "Connected" else "Not connected",
+                    "Base link" to if (state?.serialOk == true) "Connected" else "No data",
+                    "UV control" to if (state?.lampsUnlocked == true) "Unlocked" else "Locked")
+                details.forEach { (label, value) ->
+                    Text("$label: $value", color = SignColors.White, fontSize = t(18), modifier = Modifier.padding(horizontal = u(20), vertical = u(8)))
+                }
+                state?.faults?.takeIf { it.isNotEmpty() }?.let {
+                    Text("Status: " + it.joinToString(", "), color = SignColors.Grey, fontSize = t(18),
+                        modifier = Modifier.padding(horizontal = u(20), vertical = u(8)))
+                }
+                val warning = sign.level in setOf(Level.CAUTION, Level.WARNING, Level.DANGER, Level.STOP)
+                if (!warning) DropdownMenuItem(text = { Text("Open detailed status", color = SignColors.CalmGreen, fontSize = t(20)) },
+                    onClick = { menuOpen = false; onEngineering() })
+                DropdownMenuItem(text = { Text("Close menu", color = SignColors.White, fontSize = t(20)) }, onClick = { menuOpen = false })
+            }
+        }
+    }
+}
+
+@Composable
+private fun BatteryIndicator(state: AgentState?) {
+    val percent = state?.battery?.coerceIn(0, 100)
+    val low = (state?.lowBattery ?: Tuning().lowBatteryDefault).coerceAtLeast(Tuning().lowBatteryFloor)
+    val color = when {
+        state?.charging == true -> Color(0xFF70DDA6)
+        percent == null -> SignColors.Grey
+        percent <= (low + 15).coerceAtMost(100) -> Color(0xFFFFB85C)
+        else -> SignColors.White
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(10))) {
+        Canvas(Modifier.size(u(38), u(22))) {
+            val w = size.width * 0.88f
+            drawRoundRect(color, size = androidx.compose.ui.geometry.Size(w, size.height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height * 0.15f), style = Stroke(size.height * 0.09f))
+            drawRect(color, topLeft = Offset(size.width * 0.92f, size.height * 0.32f),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.08f, size.height * 0.36f))
+            percent?.let { drawRect(color, topLeft = Offset(size.width * 0.08f, size.height * 0.16f),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.72f * it / 100f, size.height * 0.68f)) }
+        }
+        if (state?.charging == true) Canvas(Modifier.size(u(14), u(22))) {
+            val bolt = Path().apply {
+                moveTo(size.width * 0.6f, 0f)
+                lineTo(0f, size.height * 0.57f)
+                lineTo(size.width * 0.43f, size.height * 0.57f)
+                lineTo(size.width * 0.3f, size.height)
+                lineTo(size.width, size.height * 0.4f)
+                lineTo(size.width * 0.56f, size.height * 0.4f)
+                close()
+            }
+            drawPath(bolt, color)
+        }
+        Text(percent?.let { "$it%" } ?: "—",
+            color = color, fontSize = t(22), fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Restrained expression, balanced with a clear typographic message. */
+@Composable
+private fun WelcomeBody(sign: Sign) {
+    val title = when (sign.page) {
+        Page.STARTING -> "Getting ready."
+        Page.RUN_DONE -> "Run complete."
+        Page.NOT_READY -> "A little help,\nplease."
+        else -> "READY FOR\nDISINFECTION"
+    }
+    val instruction = when (sign.page) {
+        Page.STARTING -> "Checking the connection.\nPlease wait a moment."
+        Page.RUN_DONE -> "UV is off.\nThe disinfection run has finished."
+        Page.NOT_READY -> "Please contact the operator.\nDetails are available in Menu."
+        else -> "Start a disinfection run\nfrom your phone."
+    }
+    Row(Modifier.fillMaxSize().padding(horizontal = u(64), vertical = u(40)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(64))) {
+        PresenceFace(concerned = sign.page == Page.NOT_READY)
+        Column(Modifier.weight(1f)) {
+            Box(Modifier.width(u(44)).height(u(3)).background(SignColors.CalmGreen))
+            Spacer(Modifier.height(u(28)))
+            Text(title, color = SignColors.White, fontSize = t(if (sign.page == Page.READY) 48 else 58), lineHeight = t(if (sign.page == Page.READY) 58 else 66),
+                fontWeight = FontWeight.Medium, letterSpacing = t(-1.5))
+            if (sign.page != Page.READY) {
+                Spacer(Modifier.height(u(24)))
+                Text(instruction, color = SignColors.Grey, fontSize = t(27), lineHeight = t(38), fontWeight = FontWeight.Normal)
+            }
+        }
+    }
+}
+
+/** Quiet periodic expression; only the face moves, never the reading surface. */
+@Composable
+private fun PresenceFace(concerned: Boolean) {
+    val motion = rememberInfiniteTransition(label = "presence")
+    val eyes by motion.animateFloat(1f, 1f, infiniteRepeatable(keyframes {
+        durationMillis = 6200
+        1f at 0
+        1f at 4800
+        0.12f at 4900
+        1f at 5050
+        1f at 6200
+    }), label = "blink")
+    val light by motion.animateFloat(0.9f, 1.1f,
+        infiniteRepeatable(tween(4000), RepeatMode.Reverse), label = "light")
+    Canvas(Modifier.size(u(328))) { readyDot(concerned, eyes, light) }
 }
 
 @Composable
 private fun Body(sign: Sign, state: AgentState?) {
-    Row(Modifier.fillMaxSize().padding(horizontal = u(40), vertical = u(20)), verticalAlignment = Alignment.CenterVertically) {
-        Pictogram(sign, Modifier.size(u(230)))
-        Spacer(Modifier.width(u(40)))
+    if (sign.page in setOf(Page.READY, Page.STARTING, Page.RUN_DONE, Page.NOT_READY)) {
+        WelcomeBody(sign)
+        return
+    }
+    Row(Modifier.fillMaxSize().padding(horizontal = u(36), vertical = u(16)), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(u(208)).background(Color.White.copy(alpha = 0.04f), RoundedCornerShape(u(32))),
+            contentAlignment = Alignment.Center) { Pictogram(sign, Modifier.size(u(174))) }
+        Spacer(Modifier.width(u(32)))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-            val titleColor = when (sign.page) {
-                Page.UV_ON -> SignColors.UvViolet
-                Page.READY -> SignColors.CalmGreen
-                else -> SignColors.White
+            val title = when (sign.page) {
+                Page.STARTING -> "Getting ready"
+                Page.READY -> "Ready to help"
+                Page.COUNTDOWN -> if (sign.title.contains("RESUMES")) "UV resumes in" else "UV starts in"
+                Page.TO_CHARGER -> if (sign.big != null) "Moving to charge in" else "Going to charge"
+                else -> sign.title
             }
-            Text(sign.title, color = titleColor, fontSize = t(if (sign.big != null) 54 else 76), fontWeight = FontWeight.Black,
-                lineHeight = t(if (sign.big != null) 58 else 80), maxLines = 2)
+            Text(title, color = if (sign.level == Level.CALM) SignColors.CalmGreen else SignColors.White,
+                fontSize = t(if (sign.big != null) 40 else 58), fontWeight = FontWeight.Bold,
+                lineHeight = t(if (sign.big != null) 44 else 62), maxLines = 2)
             sign.big?.let {
-                Text(it, color = SignColors.White, fontSize = t(140), fontWeight = FontWeight.Black,
-                    style = TextStyle(fontFeatureSettings = "tnum"), lineHeight = t(144), maxLines = 1)
-            }
-            when (sign.page) {
-                Page.PAUSED -> DomeRow(sign.domes)
-                Page.MOVING -> Chevrons()
-                Page.TO_CHARGER -> if (sign.big == null) Chevrons()
-                Page.READY -> ReadyFacts(state)
-                else -> {}
-            }
-            sign.lines.forEachIndexed { i, line ->
-                val first = i == 0
-                Text(line,
-                    color = if (first && sign.page == Page.UV_ON) SignColors.CautionYellow else if (first) SignColors.White
-                        else if (sign.level == Level.STOP) SignColors.White.copy(alpha = 0.85f) else SignColors.Grey,
-                    fontSize = t(if (first && sign.page == Page.UV_ON) 72 else if (first) 44 else 30),
-                    fontWeight = if (first) FontWeight.Black else FontWeight.Medium,
-                    lineHeight = t(if (first && sign.page == Page.UV_ON) 76 else if (first) 50 else 36), maxLines = 2)
-            }
-        }
-    }
-}
-
-/** The pairing code, big enough to read from the phone's distance. */
-@Composable
-private fun BoxScope.PairCodeOverlay(code: String) {
-    Column(Modifier.align(Alignment.TopCenter).padding(top = u(40)).background(SignColors.White, RoundedCornerShape(u(18)))
-        .padding(horizontal = u(48), vertical = u(20)), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("PAIRING CODE", color = SignColors.Ink, fontSize = t(30), fontWeight = FontWeight.Bold, letterSpacing = t(3))
-        Text(code.chunked(3).joinToString(" "), color = SignColors.Black, fontSize = t(120), fontWeight = FontWeight.Black,
-            style = TextStyle(fontFeatureSettings = "tnum"), lineHeight = t(124), maxLines = 1)
-    }
-}
-
-@Composable
-private fun ReadyFacts(state: AgentState?) {
-    val battery = state?.battery?.let { "Battery $it%" + if (state.charging == true) " · charging" else "" } ?: "Battery —"
-    Text(battery, color = SignColors.White, fontSize = t(40), fontWeight = FontWeight.Bold)
-}
-
-/** The paused page shows which domes saw movement. Names come from [Tuning.domeNames]. */
-@Composable
-private fun DomeRow(mask: Int) {
-    val names = Tuning().domeNames
-    Row(Modifier.padding(vertical = u(12)), horizontalArrangement = Arrangement.spacedBy(u(12))) {
-        for (bit in listOf(0x01, 0x02, 0x04, 0x08)) {
-            val on = mask and bit != 0
-            Box(Modifier.size(width = u(140), height = u(64))
-                .background(if (on) SignColors.WarningOrange else SignColors.Ink, RoundedCornerShape(u(10)))
-                .border(u(2), if (on) SignColors.WarningOrange else SignColors.Grey, RoundedCornerShape(u(10))),
-                contentAlignment = Alignment.Center) {
-                Text(names[bit] ?: "%02X".format(bit), color = if (on) SignColors.Black else SignColors.Grey,
-                    fontSize = t(24), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            }
-        }
-    }
-}
-
-/** Moving: chevrons that sweep slowly, so motion reads at a glance. */
-@Composable
-private fun Chevrons() {
-    val tr = rememberInfiniteTransition(label = "chev")
-    val phase by tr.animateFloat(0f, 3f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "p")
-    Row(Modifier.padding(vertical = u(10))) {
-        for (i in 0 until 6) {
-            val lit = ((phase.toInt() + 6 - i) % 3) == 0
-            Canvas(Modifier.size(width = u(60), height = u(70))) {
-                val p = Path().apply {
-                    moveTo(size.width * 0.2f, size.height * 0.1f)
-                    lineTo(size.width * 0.75f, size.height * 0.5f)
-                    lineTo(size.width * 0.2f, size.height * 0.9f)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(it, color = SignColors.White, fontSize = t(if (sign.page == Page.UV_ON) 68 else 92), fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = "tnum"), lineHeight = t(if (sign.page == Page.UV_ON) 72 else 96), maxLines = 1)
+                    Text(if (sign.page == Page.UV_ON) " remaining" else " min:sec", color = SignColors.Grey,
+                        fontSize = t(22), modifier = Modifier.padding(bottom = u(10)))
                 }
-                drawPath(p, if (lit) SignColors.CautionYellow else SignColors.CautionYellow.copy(alpha = 0.3f),
-                    style = Stroke(size.width * 0.18f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            Spacer(Modifier.height(u(12)))
+            val lines = when (sign.page) {
+                Page.STARTING -> listOf("Please wait", "Checking the robot connection")
+                Page.READY -> listOf("Start a run from your phone") + sign.lines
+                else -> sign.lines.map { if (it == "Press STOP to keep it here") "Use the physical stop to keep me here" else it }
+            }
+            lines.forEachIndexed { i, line ->
+                Text(line,
+                    color = if (i == 0 && sign.page == Page.UV_ON) SignColors.CautionYellow else if (i == 0 || sign.level == Level.STOP) SignColors.White else SignColors.Grey,
+                    fontSize = t(if (i == 0 && sign.page == Page.UV_ON) 64 else if (i == 0) 36 else 26),
+                    fontWeight = if (i == 0) FontWeight.Bold else FontWeight.Medium,
+                    lineHeight = t(if (i == 0 && sign.page == Page.UV_ON) 68 else if (i == 0) 42 else 32), maxLines = 3)
             }
         }
     }
 }
 
+/** Pairing replaces only the calm body; the header remains available. */
 @Composable
-private fun BottomBar(state: AgentState?, sign: Sign, onStop: () -> Unit, onEngineering: () -> Unit) {
-    val onRed = sign.level == Level.STOP
-    Row(Modifier.fillMaxWidth().height(u(110)).background(if (onRed) Color(0x33000000) else Color(0xFF0A0D10))
-        .padding(horizontal = u(24), vertical = u(12)), verticalAlignment = Alignment.CenterVertically) {
-        Footer(state, Modifier.weight(1f), onEngineering)
-        Button(onClick = onStop, shape = RoundedCornerShape(u(14)),
-            colors = ButtonDefaults.buttonColors(containerColor = if (onRed) SignColors.White else SignColors.DangerRed,
-                contentColor = if (onRed) SignColors.DangerRed else SignColors.White),
-            contentPadding = PaddingValues(0.dp),
-            modifier = Modifier.size(width = u(240), height = u(86))) {
-            Text("STOP", fontSize = t(46), fontWeight = FontWeight.Black, letterSpacing = t(4))
+private fun PairingBody(code: String, sign: Sign) {
+    Row(Modifier.fillMaxSize().padding(u(36)), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(u(32))) {
+        Column(Modifier.weight(1f)) {
+            Text("Connect your phone", color = SignColors.White, fontSize = t(48), fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(u(16)))
+            Text("Enter this code on your phone", color = SignColors.Grey, fontSize = t(30))
+            Spacer(Modifier.height(u(24)))
+            Text(sign.title, color = SignColors.CalmGreen, fontSize = t(26), fontWeight = FontWeight.Bold)
+        }
+        Column(Modifier.background(SignColors.White, RoundedCornerShape(u(24))).padding(u(24)),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("PAIRING CODE", color = SignColors.Ink, fontSize = t(22), fontWeight = FontWeight.Bold, letterSpacing = t(2))
+            Text(code.chunked(3).joinToString(" "), color = SignColors.Ink, fontSize = t(72), fontWeight = FontWeight.Bold,
+                style = TextStyle(fontFeatureSettings = "tnum"), maxLines = 1)
         }
     }
-}
-
-/** Small print. A 3-second press on it opens the engineering view. */
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun Footer(state: AgentState?, modifier: Modifier, onEngineering: () -> Unit) {
-    // The hostname is unique per robot; its last two parts are enough to tell robots apart.
-    val name = state?.rosHostname?.split('-')?.takeLast(2)?.joinToString("-")?.let { "Robot $it" } ?: "Robot"
-    val battery = state?.battery?.let { "Battery $it%" + if (state.charging == true) " charging" else "" } ?: "Battery —"
-    val phone = if (state?.controller != null) "phone connected" else "no phone"
-    val link = if (state?.serialOk == true) null else "no base link"
-    val uv = if (state?.lampsUnlocked == true) null else "UV locked"
-    Text(listOfNotNull(name, battery, phone, link, uv).joinToString("  ·  "),
-        color = SignColors.Grey, fontSize = t(22), maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = modifier.padding(end = u(16)).combinedClickable(onClick = {}, onLongClick = onEngineering))
 }
 
 // ---- Pictograms, drawn rather than images, so they scale and need no assets ----
@@ -341,9 +410,28 @@ private fun DrawScope.uvOff() {
         strokeWidth = size.width * 0.05f, cap = StrokeCap.Round)
 }
 
-private fun DrawScope.readyDot() {
-    drawCircle(SignColors.CalmGreen.copy(alpha = 0.18f), size.minDimension * 0.46f)
-    drawCircle(SignColors.CalmGreen, size.minDimension * 0.26f)
+private fun DrawScope.readyDot(concerned: Boolean = false, eyes: Float = 1f, light: Float = 1f) {
+    val r = size.minDimension
+    // A quiet optical surface: depth and a precise rim replace the literal smiley disc.
+    drawCircle(Brush.radialGradient(
+        colors = listOf(Color(0xFF245778), Color(0xFF173B58), Color(0xFF0C2337)),
+        center = Offset(center.x - r * 0.16f, center.y - r * 0.2f), radius = r * 0.85f * light), r * 0.46f)
+    drawCircle(SignColors.CalmGreen.copy(alpha = 0.16f), r * 0.46f, style = Stroke(r * 0.003f))
+    drawArc(SignColors.CalmGreen.copy(alpha = 0.45f), 205f, 70f, false,
+        topLeft = Offset(r * 0.04f, r * 0.04f), size = androidx.compose.ui.geometry.Size(r * 0.92f, r * 0.92f),
+        style = Stroke(r * 0.005f, cap = StrokeCap.Round))
+    val eyeY = center.y - r * 0.04f
+    for (x in listOf(center.x - r * 0.16f, center.x + r * 0.16f)) {
+        drawRoundRect(SignColors.CalmGreen, topLeft = Offset(x - r * 0.047f, eyeY - r * 0.016f * eyes),
+            size = androidx.compose.ui.geometry.Size(r * 0.094f, r * 0.032f * eyes),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(r * 0.016f))
+    }
+    if (concerned) drawLine(SignColors.CalmGreen, Offset(center.x - r * 0.055f, center.y + r * 0.13f),
+        Offset(center.x + r * 0.055f, center.y + r * 0.13f), strokeWidth = r * 0.009f, cap = StrokeCap.Round)
+    else drawArc(SignColors.CalmGreen, 25f, 130f, false,
+        topLeft = Offset(center.x - r * 0.085f, center.y + r * 0.075f),
+        size = androidx.compose.ui.geometry.Size(r * 0.17f, r * 0.075f),
+        style = Stroke(r * 0.009f, cap = StrokeCap.Round))
 }
 
 /** The ANSI-style safety alert symbol: a triangle with an exclamation mark. */

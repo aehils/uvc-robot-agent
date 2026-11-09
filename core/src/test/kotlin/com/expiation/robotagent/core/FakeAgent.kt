@@ -10,14 +10,22 @@ package com.expiation.robotagent.core
  *   AGENT_BATTERY=18 AGENT_CHARGE_UNLOCKED=1 ./gradlew -q :core:fakeAgent
  *       off its pile at 18%: idle auto-charge warns, sends the trip, and (the Sim never moves) fails
  *       with "didn't move", as it would on a robot showing a Confirm dialog
+ *   AGENT_NAV=1 ./gradlew -q :core:fakeAgent                    Phase 2: a robot that drives, on a small map
+ *       (Bed 1, Bed 2, Bed 3, charging_pile), routines and charging unlocked. AGENT_SPEED=10 runs it 10× faster;
+ *       AGENT_PHONE_AWAY=1 turns on R28's switch (a lost phone doesn't stop a routine)
  *
  * The pairing code, which the real robot shows on its screen, is printed here instead.
  */
 class FakeAgent(
     port: Int = 8765, requirePairing: Boolean = false, battery: Int? = null, chargeUnlocked: Boolean = false,
     private val say: (String) -> Unit = ::println,
+    /** Phase 2: the Sim drives ([SimNav]), routines unlocked. */
+    nav: Boolean = false,
+    /** Sim ms per real ms. */
+    private val speed: Int = 1,
+    t: Tuning = Tuning(),
 ) : AutoCloseable {
-    val sim = Sim(chargeUnlocked = chargeUnlocked).started().apply {
+    val sim = Sim(t, chargeUnlocked = chargeUnlocked || nav, nav = if (nav) SimNav() else null, tasksUnlocked = nav).started().apply {
         if (battery != null) { core = "core_data{0 0 1 $battery 0}"; x += 4.0; run(1_500) } // off its pile, settled
     }
     val lock = Any()
@@ -29,12 +37,13 @@ class FakeAgent(
     private var lastCode: String? = null
 
     init {
-        sim.agent.setSensorManual(true, sim.now); sim.boardAnswersSensor()
+        // A routine's runs switch the sensor on and off themselves; without one it stays on to watch.
+        if (!nav) { sim.agent.setSensorManual(true, sim.now); sim.boardAnswersSensor() }
         this.port = http.start()
         Thread({
             while (going) {
                 Thread.sleep(100)
-                synchronized(lock) { sim.run(100) }
+                synchronized(lock) { sim.run(100L * speed) }
                 val code = pairing.shownCode()
                 if (code != null && code != lastCode) say("robot screen: PAIRING CODE $code")
                 lastCode = code
@@ -48,7 +57,11 @@ class FakeAgent(
 fun main() {
     val required = System.getenv("AGENT_REQUIRE_PAIRING") == "1"
     val battery = System.getenv("AGENT_BATTERY")?.toIntOrNull()
-    FakeAgent(requirePairing = required, battery = battery, chargeUnlocked = System.getenv("AGENT_CHARGE_UNLOCKED") == "1")
+    val nav = System.getenv("AGENT_NAV") == "1"
+    FakeAgent(requirePairing = required, battery = battery, chargeUnlocked = System.getenv("AGENT_CHARGE_UNLOCKED") == "1", nav = nav,
+        speed = System.getenv("AGENT_SPEED")?.toIntOrNull()?.coerceIn(1, 50) ?: 1,
+        t = Tuning(phoneAwayCarriesOn = System.getenv("AGENT_PHONE_AWAY") == "1"))
     println("fake agent on :8765, pairing ${if (required) "required" else "not required"}, stream at ws://<this Mac>:8765/v1/stream")
+    if (nav) println("map points: " + SimNav.TASK_POINTS.joinToString { it.name } + ", pile charging_pile")
     while (true) Thread.sleep(60_000)
 }

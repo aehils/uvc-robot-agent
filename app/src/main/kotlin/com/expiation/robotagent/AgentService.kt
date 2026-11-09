@@ -16,9 +16,11 @@ import android.util.Log
 import com.expiation.robotagent.core.Agent
 import com.expiation.robotagent.core.AgentState
 import com.expiation.robotagent.core.Api
+import com.expiation.robotagent.core.ChargeController
 import com.expiation.robotagent.core.Cmd
 import com.expiation.robotagent.core.FilePinStore
 import com.expiation.robotagent.core.FileSettingsStore
+import com.expiation.robotagent.core.FileTaskStore
 import com.expiation.robotagent.core.FileTokenStore
 import com.expiation.robotagent.core.LampState
 import com.expiation.robotagent.core.LogLine
@@ -105,7 +107,8 @@ class AgentService : Service() {
         installCrashHandler()
 
         agent = Agent(Tuning(), wire = { cmd -> link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }, lampsUnlocked = Unlock.isUnlocked(this),
-            chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")))
+            chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")),
+            tasksUnlocked = TasksUnlock.isUnlocked(this), taskStore = FileTaskStore(File(filesDir, "tasks")))
         pin = PinGate(agent.t, FilePinStore(File(filesDir, "setup_pin"))) { SystemClock.elapsedRealtime() }
         link = SerialLink(
             path = PORT,
@@ -155,6 +158,7 @@ class AgentService : Service() {
             try {
                 agent.lampsUnlocked = Unlock.isUnlocked(this@AgentService)
                 agent.chargeUnlocked = ChargeUnlock.isUnlocked(this@AgentService)
+                agent.tasksUnlocked = TasksUnlock.isUnlocked(this@AgentService)
                 agent.tick(now)
                 speakOnChange(now)
                 speakCharge()
@@ -193,7 +197,8 @@ class AgentService : Service() {
     /** R14: say it out loud before the robot moves off by itself. */
     private fun speakCharge() {
         val w = agent.charge.word
-        if (w != lastChargeWord && w == "warning") voice?.speak(Say.chargeWarning(agent.t.chargeWarningMs / 1000))
+        val why = (agent.charge.state as? ChargeController.State.Warning)?.why ?: ChargeController.LOW
+        if (w != lastChargeWord && w == "warning") voice?.speak(Say.chargeWarning(agent.t.chargeWarningMs / 1000, why))
         lastChargeWord = w
     }
 
@@ -321,6 +326,17 @@ object Unlock {
  */
 object ChargeUnlock {
     fun file(c: Context) = File(c.filesDir, "charge_unlocked")
+    fun isUnlocked(c: Context) = file(c).exists()
+    fun clear(c: Context) { file(c).delete() }
+}
+
+/**
+ * Phase 2: routines drive the robot from point to point, so they have their own lock, the same
+ * pattern again: locked unless the file exists, and every boot deletes it.
+ *   adb -s <serial> shell run-as com.expiation.robotagent touch files/tasks_unlocked
+ */
+object TasksUnlock {
+    fun file(c: Context) = File(c.filesDir, "tasks_unlocked")
     fun isUnlocked(c: Context) = file(c).exists()
     fun clear(c: Context) { file(c).delete() }
 }

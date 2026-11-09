@@ -1,6 +1,7 @@
 package com.expiation.robotagent.core
 
-enum class Source { SCREEN, PHONE }
+/** Who started a run. TASK: a routine the agent runs (Phase 2); its lease is the routine's, not the lamps'. */
+enum class Source { SCREEN, PHONE, TASK }
 
 /** Reasons the lamps can't be on. [hard] faults end a run; PERSON pauses it (R9). */
 enum class Fault(val text: String, val hard: Boolean = true) {
@@ -70,6 +71,14 @@ class LampController(private val t: Tuning, private val wire: Wire) {
     var leaseAt: Long? = null; private set
     val events = ArrayDeque<LampEvent>()
 
+    /** This run so far: time with the lamps on, and movement pauses (entries into [LampState.PersonWait]). */
+    var runOnMs = 0L; private set
+    var runPersonPauses = 0; private set
+    /** The last run that ended: its request, its time lit, its movement pauses. For a routine's report. */
+    var lastRunRequestId: String? = null; private set
+    var lastRunOnMs = 0L; private set
+    var lastRunPersonPauses = 0; private set
+
     private var offLeft = 0
     private var nextOffAt = 0L
     private var lastOffSentAt: Long? = null
@@ -101,6 +110,8 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         }
         session = Session(requestId, source, controller, lampMs, countdownMs, now)
         leaseAt = now
+        runOnMs = 0
+        runPersonPauses = 0
         state = LampState.Countdown(now + countdownMs, lampMs, since = now)
         event(now, "countdown", "${lampMs / 1000} s of UV after ${countdownMs / 1000} s, from ${source.name.lowercase()}")
         return d
@@ -116,7 +127,10 @@ class LampController(private val t: Tuning, private val wire: Wire) {
 
     /** Lamps off, from anywhere, always. Sends OFF even if we think they're already off. */
     fun stop(reason: String, now: Long, kind: OffKind = OffKind.STOPPED) {
-        val wasRunning = session != null
+        val s = session
+        val wasRunning = s != null
+        (state as? LampState.On)?.let { runOnMs += (minOf(now, it.endsAt) - it.since).coerceAtLeast(0) }
+        if (s != null) { lastRunRequestId = s.requestId; lastRunOnMs = runOnMs; lastRunPersonPauses = runPersonPauses }
         session = null
         leaseAt = null
         state = LampState.Off
@@ -158,6 +172,7 @@ class LampController(private val t: Tuning, private val wire: Wire) {
                 !movedSince(st.since) || clear >= t.countdownQuietMs -> lampsOn(now, st.lampMsLeft)
                 else -> {
                     state = LampState.PersonWait(st.lampMsLeft, now, warned = true, resume = st.resume)
+                    runPersonPauses++
                     event(now, "person", "Movement during the ${if (st.resume) "warning" else "countdown"}: lamps wait for ${t.countdownQuietMs / 1000} s with nothing moving")
                 }
             }
@@ -167,6 +182,8 @@ class LampController(private val t: Tuning, private val wire: Wire) {
                     sendOff(now)
                     val left = (st.endsAt - now).coerceAtLeast(0)
                     if (t.resumeAfterPerson) {
+                        runOnMs += now - st.since
+                        runPersonPauses++
                         state = LampState.PersonWait(left, now)
                         event(now, "person", "Movement seen: lamps OFF, ${left / 1000} s left")
                     } else {
@@ -191,6 +208,9 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         state = LampState.On(now, now + ms)
         event(now, "on", "Lamps ON for ${ms / 1000} s")
     }
+
+    /** OFF is still being repeated (R5): a routine waits for that before it drives on. */
+    val offPending: Boolean get() = offLeft > 0
 
     /** For the guardian: could the lamps be lit right now? Errs on yes. */
     fun maybeLit(now: Long): Boolean =

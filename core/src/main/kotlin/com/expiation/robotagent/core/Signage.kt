@@ -48,10 +48,15 @@ object Signage {
                 clock(s.countdownLeftMs), listOf("Leave the room now", "Close the door"))
             // R14: the robot is about to move, or moving, by itself. Says so before it goes.
             s.charge == "warning" -> Sign(Page.TO_CHARGER, Level.CAUTION, "CAUTION", "GOING TO CHARGE IN",
-                clock(s.chargeWarningLeftMs), listOf("The robot will move · keep clear", "Press STOP to keep it here"))
+                clock(s.chargeWarningLeftMs), listOfNotNull(s.chargeWhy?.takeIf { it != ChargeController.LOW },
+                    "The robot will move · keep clear", "Press STOP to keep it here"))
             s.charge == "going" -> Sign(Page.TO_CHARGER, Level.CAUTION, "CAUTION", "GOING TO CHARGE",
                 lines = listOf("Keep clear", "Battery " + (s.battery?.let { "$it%" } ?: "low")))
-            s.moving -> Sign(Page.MOVING, Level.CAUTION, "CAUTION", "ROBOT MOVING", lines = listOf("Keep clear"))
+            s.moving -> Sign(Page.MOVING, Level.CAUTION, "CAUTION", "ROBOT MOVING",
+                lines = listOfNotNull("Keep clear", s.taskLine, TaskEngine.PHONE_AWAY.takeIf { s.phoneAway }))
+            // Phase 2: between stops the robot may set off at any moment, so never READY.
+            s.taskLine != null -> Sign(Page.MOVING, Level.CAUTION, "CAUTION", "ROUTINE RUNNING",
+                lines = listOfNotNull("The robot may move · keep clear", s.taskLine, TaskEngine.PHONE_AWAY.takeIf { s.phoneAway }))
             s.runEndedAgoMs != null && s.runEndedAgoMs < AFTER_RUN_MS -> afterRun(s)
             faults.any { it.hard && it != Fault.LOCKED } -> Sign(Page.NOT_READY, Level.INFO, null, "NOT READY",
                 lines = notReadyLines(faults))
@@ -104,7 +109,7 @@ object Say {
     const val PERSON = "Movement detected. UV lamps off."
     const val HELD = "Movement detected. Leave the room. UV light waits until nothing moves."
     const val OFF = "UV lamps off."
-    fun chargeWarning(seconds: Long) = "Battery low. The robot will move to its charger in $seconds seconds. Keep clear."
+    fun chargeWarning(seconds: Long, why: String = ChargeController.LOW) = "$why. The robot will move to its charger in $seconds seconds. Keep clear."
 
     /** The line for entering [st], or null to stay quiet. [countdownLeftMs] for countdowns. */
     fun onEnter(st: LampState, countdownLeftMs: Long?, wasRunning: Boolean): String? = when (st) {
