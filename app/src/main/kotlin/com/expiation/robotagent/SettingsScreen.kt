@@ -35,17 +35,18 @@ internal object ToolsColors {
  val Line=Color(0xFF2E4D63)
 }
 internal enum class ToolsPage(val label:String) { OVERVIEW("Status"), CONNECTIONS("Connections"), DIAGNOSTICS("Diagnostics"), TESTS("Tests"), LOG("Activity log") }
-internal data class ToolsData(val state:AgentState?,val link:String="—",val port:String="—",val voice:String="—",val pairing:String="—",val code:String?=null,val lines:List<LogLine> = emptyList())
+internal data class ToolsData(val state:AgentState?,val link:String="—",val port:String="—",val voice:String="—",val pairing:String="—",val code:String?=null,val lines:List<LogLine> = emptyList(),val wifi:WifiConnection=WifiConnection())
 internal data class ToolsActions(val pair:()->Unit={},val forget:()->Unit={},val sensor:(Boolean)->Unit={},val speak:()->Unit={},val uv:()->Unit={})
 
 @Composable
 internal fun Screen(onDone:()->Unit,onPreview:()->Unit,onWifi:()->Unit,initialPage:ToolsPage=ToolsPage.OVERVIEW) {
  val st by AgentHub.state.collectAsStateWithLifecycle()
+ val wifiConnection by AgentHub.wifiConnection.collectAsStateWithLifecycle()
  val link by AgentHub.link.collectAsStateWithLifecycle();val port by AgentHub.portCheck.collectAsStateWithLifecycle()
  val voice by AgentHub.voiceStatus.collectAsStateWithLifecycle();val pairing by AgentHub.pairingStatus.collectAsStateWithLifecycle()
  val code by AgentHub.pairCode.collectAsStateWithLifecycle()
  // The high-volume log is collected only while its destination is visible.
- RobotSettings(ToolsData(st,link,port,voice,pairing,code),ToolsActions(
+ RobotSettings(ToolsData(st,link,port,voice,pairing,code,wifi=wifiConnection),ToolsActions(
   pair={AgentHub.showPairCode()},forget={AgentHub.forgetPhones()},sensor={AgentHub.sensor(it)},
   speak={AgentHub.speakTest()},uv={AgentHub.screenLamp(10)}),onDone,onWifi,initialPage,liveLog=true)
 }
@@ -105,6 +106,14 @@ internal fun RobotSettings(data:ToolsData,actions:ToolsActions,onDone:()->Unit,o
  }
 }
 
+@Composable internal fun WifiConnectionSummary(wifi:WifiConnection,showLabel:Boolean=true) {
+ Column(Modifier.fillMaxWidth().padding(vertical=8.dp),verticalArrangement=Arrangement.spacedBy(5.dp)) {
+  Text((if(showLabel) "Wi-Fi · " else "")+wifi.status,color=if(wifi.connected) ToolsColors.Green else ToolsColors.Muted,fontSize=18.sp,fontWeight=FontWeight.SemiBold)
+  if(wifi.connected) Text(wifi.network,color=Color.White,fontSize=26.sp,fontWeight=FontWeight.Medium)
+  wifi.hint?.let {Text(it,color=ToolsColors.Muted,fontSize=16.sp,lineHeight=22.sp)}
+ }
+}
+
 @Composable private fun OperatorStatus(data:ToolsData) {
  val st=data.state
  val faults=st?.faults.orEmpty().filter {it !in setOf("LOCKED","PERSON","ESTOP")}
@@ -113,6 +122,7 @@ internal fun RobotSettings(data:ToolsData,actions:ToolsActions,onDone:()->Unit,o
    color=if(faults.isNotEmpty()) ToolsColors.Amber else Color.White,fontSize=34.sp,fontWeight=FontWeight.Medium)
   Text(if(faults.isNotEmpty()) faults.joinToString(" · ",transform=::faultText) else if(st?.controller==Agent.LOCAL_CONTROLLER) "Routine started on this robot." else if(st?.controller!=null) "Your phone is connected." else "Connect your phone to get started.",color=ToolsColors.Muted,fontSize=19.sp,lineHeight=28.sp)
   Spacer(Modifier.height(10.dp))
+  WifiConnectionSummary(data.wifi)
   Row(horizontalArrangement=Arrangement.spacedBy(56.dp)) {
    Column(Modifier.weight(1f)) {
     ToolValue("Battery",st?.battery?.let {"$it%"+(if(st.charging==true) " · charging" else "")} ?: "Unavailable")
@@ -228,7 +238,10 @@ internal fun faultText(name:String)=Fault.entries.firstOrNull {it.name==name}?.t
   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
    Column(Modifier.weight(1f)) {
     Text("Wi-Fi",color=Color.White,fontSize=26.sp,fontWeight=FontWeight.Medium)
-    Text(data.state?.headWifi?.shown(data.state.headWifiWeak) ?: "Unavailable",color=ToolsColors.Muted,fontSize=19.sp,modifier=Modifier.padding(top=8.dp))
+    WifiConnectionSummary(data.wifi,showLabel=false)
+    data.state?.headWifi?.takeIf {data.wifi.connected && it.rssi!=null}?.let {
+     Text(it.shown(data.state.headWifiWeak),color=ToolsColors.Muted,fontSize=16.sp,modifier=Modifier.padding(top=4.dp))
+    }
    }
    TextButton(onClick=onWifi,modifier=Modifier.heightIn(min=52.dp)){Text("Manage Wi-Fi  ›",color=ToolsColors.Accent,fontSize=18.sp)}
   }
