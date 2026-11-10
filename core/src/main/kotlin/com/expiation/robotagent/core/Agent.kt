@@ -170,8 +170,8 @@ class Agent(
         if(reasons.isEmpty()) localMapUntil=now+15_000
         return reasons
     }
-    fun finishLocalMapChange(confirmed:Boolean) {
-        if(confirmed) {localMapUntil=0;task.setPoints(emptyList(),null,true)}
+    fun finishLocalMapChange(confirmed:Boolean, invalidatePoints:Boolean = true) {
+        if(confirmed) {localMapUntil=0;if(invalidatePoints) task.setPoints(emptyList(),null,true)}
     }
     private fun localIdleProblems(now:Long):List<String> = when {
         lamp.session!=null -> listOf("End the UV run before using this action.")
