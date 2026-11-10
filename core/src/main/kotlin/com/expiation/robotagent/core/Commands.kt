@@ -95,8 +95,8 @@ class WifiJoin(val ssid: String, password: String) : Out {
         fun problem(ssid: String, password: String): String? = when {
             ssid.isBlank() -> "Choose a network"
             ssid.toByteArray(Charsets.UTF_8).size > 32 -> "Network name too long"
-            !ssid.all { it in ' '..'~' } -> "Rename this hotspot using plain letters and numbers, for example RobotSetup. Names with accents, curly apostrophes or emoji cannot be sent to navigation."
-            ssid.any { it in "[];" } -> "Rename this hotspot without [ ] or ;, for example RobotSetup."
+            !ssid.all { it in ' '..'~' } -> "Use a network name with plain letters and numbers only. Accents, curly apostrophes and emoji can't be sent to the robot."
+            ssid.any { it in "[];" } -> "Use a network name without [ ] or ;."
             password.length !in 8..63 -> "The password must be 8 to 63 characters"
             !password.all { it in ' '..'~' } -> "Passwords with accents or symbols outside plain ASCII can't be sent"
             password.any { it in "[];" } -> "Passwords with [ ] or ; can't be sent to the robot's navigation computer"

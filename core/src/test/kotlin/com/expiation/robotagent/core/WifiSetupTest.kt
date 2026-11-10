@@ -131,8 +131,8 @@ class WifiSetupTest {
     }
 
     @Test fun hotspotNamesGiveActionableValidationBeforeJoining() {
-        assertTrue(WifiJoin.problem("Æhils",pwd)!!.contains("RobotSetup"))
-        assertTrue(WifiJoin.problem("Evan’s iPhone",pwd)!!.contains("RobotSetup"))
+        assertTrue(WifiJoin.problem("Æhils",pwd)!!.contains("plain letters"))
+        assertTrue(WifiJoin.problem("Evan’s iPhone",pwd)!!.contains("plain letters"))
         assertNull(WifiJoin.problem("Evan's iPhone",pwd))
         assertNull(WifiJoin.problem("RobotSetup",pwd))
         val s=Sim().started()

@@ -68,9 +68,15 @@ object AgentHub {
     fun checkPin(pin: String): PinGate.Result = service?.pin?.check(pin) ?: PinGate.Result.NotSet
 
     /** Null when setup started (the screen now joins the head unit), else why not. Call off the main thread. */
-    fun wifiBegin(ssid: String, password: String): String? = service?.call { a ->
-        if (a.lamp.session != null) "Not while a UV run is going" else a.wifi.start(ssid, password, SystemClock.elapsedRealtime())
-    } ?: "The agent isn't running"
+    fun wifiBegin(ssid: String, password: String): String? {
+        val s = service ?: return "The robot isn't running. Restart it and try again."
+        // start() answers null for "started", so wrap it: a bare null from call() means no answer.
+        val answer = s.call { a ->
+            WifiStart(if (a.lamp.session != null) "Not while a UV run is going" else a.wifi.start(ssid, password, SystemClock.elapsedRealtime()))
+        }
+        if (answer == null) s.post { it.wifi.reset() } // it may have started late: don't leave it spinning
+        return wifiStartProblem(answer)
+    }
 
     fun wifiHeadDone(head: WifiSetup.Head) = service?.post { it.wifi.headDone(head, SystemClock.elapsedRealtime()) }
     fun wifiReset() = service?.post { it.wifi.reset() }
@@ -336,6 +342,12 @@ class AgentService : Service() {
 private object Build {
     fun serialShort(): String = (android.os.Build.MODEL ?: "unit").replace(Regex("[^A-Za-z0-9]"), "").take(12)
 }
+
+/** The agent thread's answer to a Wi-Fi start; [problem] null means it started. */
+internal class WifiStart(val problem: String?)
+
+/** Null when setup started, else why not. A missing answer is never taken as "started". */
+internal fun wifiStartProblem(answer: WifiStart?): String? = if (answer == null) "The robot didn't respond. Try again." else answer.problem
 
 /** Navigation computer's web API: OFF a second way, and its hostname when serial doesn't give it. */
 object RosHttp {
