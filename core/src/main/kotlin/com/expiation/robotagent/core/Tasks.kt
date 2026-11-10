@@ -356,6 +356,8 @@ data class TaskReport(
 
 /** Where the robot keeps routines and reports (R22): the app's files on the robot, memory in tests. */
 interface TaskStore {
+    fun loadDeletedRoutineIds(): Set<String> = emptySet()
+    fun saveDeletedRoutineIds(ids: Set<String>) {}
     fun loadRoutines(): List<DisinfectionTask>
     fun saveRoutines(list: List<DisinfectionTask>)
     fun loadReports(): List<TaskReport>
@@ -366,6 +368,9 @@ class MemoryTaskStore(
     private var routines: List<DisinfectionTask> = emptyList(),
     private var reports: List<TaskReport> = emptyList(),
 ) : TaskStore {
+    private var deletedIds: Set<String> = emptySet()
+    override fun loadDeletedRoutineIds() = deletedIds
+    override fun saveDeletedRoutineIds(ids: Set<String>) { deletedIds = ids }
     override fun loadRoutines() = routines
     override fun saveRoutines(list: List<DisinfectionTask>) { routines = list }
     override fun loadReports() = reports
@@ -381,6 +386,8 @@ class FileTaskStore(private val dir: java.io.File) : TaskStore {
         tmp.writeText(text)
         tmp.renameTo(java.io.File(dir, name))
     }
+    override fun loadDeletedRoutineIds(): Set<String> = (Json.parseOrNull(read("deleted-routines.json") ?: "[]") as? List<*>)?.filterIsInstance<String>()?.toSet() ?: emptySet()
+    override fun saveDeletedRoutineIds(ids: Set<String>) = write("deleted-routines.json", Json.arr(ids.toList()))
     override fun loadRoutines() = DisinfectionTask.listFromJson(read("routines.json"))
     override fun saveRoutines(list: List<DisinfectionTask>) = write("routines.json", DisinfectionTask.listToJson(list))
     override fun loadReports() = TaskReport.listFromJson(read("reports.json"))

@@ -420,6 +420,7 @@ class Agent(
             phoneAwayCarriesOn = t.phoneAwayCarriesOn,
             routinesCount = task.routines.size,
             routinesRev = task.routinesRev,
+            deletedRoutineIds = task.deletedRoutineIds.toList(),
             taskLine = task.screenLine(),
             phoneAway = task.awaySince != null,
             tripGoal = trip.goal,
@@ -568,6 +569,7 @@ data class AgentState(
     /** How many routines are saved on the robot, and the fingerprint of the phone list they came from (null: none, or changed since). */
     val routinesCount: Int = 0,
     val routinesRev: String? = null,
+    val deletedRoutineIds: List<String> = emptyList(),
     /** For the robot's screen: [TaskEngine.screenLine], and R24's "phone away". */
     val taskLine: String? = null,
     val phoneAway: Boolean = false,
@@ -630,7 +632,7 @@ data class AgentState(
         "task" to taskJson?.let { Json.Raw(it) },
         "lastReport" to reportJson?.let { Json.Raw(it) },
         "routines" to Json.Raw(Json.obj("unlocked" to tasksUnlocked, "phoneAwayCarriesOn" to phoneAwayCarriesOn,
-            "count" to routinesCount, "rev" to routinesRev)),
+            "count" to routinesCount, "rev" to routinesRev, "deletedIds" to deletedRoutineIds)),
         // Added 2026-11-10: the trip under way, from nav_result, whoever sent it.
         "trip" to Json.Raw(Json.obj("goal" to tripGoal, "toCharger" to toCharger, "stoppedByEstop" to stoppedTrip)),
     )

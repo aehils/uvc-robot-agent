@@ -387,6 +387,19 @@ class TaskEngineTest {
         assertTrue(r.e.deleteRoutine(saved.id))
     }
 
+    @Test fun deletionSurvivesRestartAndStalePhoneReplacement() {
+        val dir = java.nio.file.Files.createTempDirectory("routine-deletion").toFile()
+        try {
+            val store = FileTaskStore(dir)
+            val first = robot(store = store)
+            val saved = first.e.saveRoutine(task(TaskStop("Bed 1", 1)))!!
+            assertTrue(first.e.deleteRoutine(saved.id))
+            val restarted = robot(store = FileTaskStore(dir))
+            assertTrue(restarted.e.replaceRoutines(listOf(saved), "stale-phone").isEmpty())
+            assertTrue(saved.id in restarted.e.deletedRoutineIds)
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun reportsAreKeptOnTheRobotNewestFirst() {
         val store = MemoryTaskStore()
         val r = robot(store = store)

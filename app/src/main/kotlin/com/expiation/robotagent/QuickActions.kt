@@ -71,6 +71,10 @@ internal object RobotShortcuts {
   } finally {service.call {it.finishLocalMapChange(confirmed)}}
  }
  fun routines():RoutineChoices=RoutineChoices(agent().call {it.task.routines.toList()} ?: error("The robot is not responding."))
+ fun deleteRoutine(id:String) {
+  val deleted=agent().call {it.task.deleteRoutine(id)} ?: error("The robot is not responding.")
+  check(deleted) {"This routine is running or has already been deleted. Refresh and try again."}
+ }
  fun startRoutine(id:String):List<String> {
   val service=agent();val ip=address();val raw=obj(request(ip,"/reeman/position"))["waypoints"] as? List<*> ?: emptyList<Any>()
   var pile:String?=null
@@ -118,12 +122,24 @@ internal object RobotShortcuts {
    catch(e:Exception) {notice=e.message ?: "The robot could not complete the request."}
    finally {busy=false}
   }
+ },onDelete={id->
+  scope.launch {
+   busy=true;notice=null
+   try {
+    withContext(Dispatchers.IO) {RobotShortcuts.deleteRoutine(id)}
+    routines=withContext(Dispatchers.IO) {RobotShortcuts.routines()}
+    if(selected==id) selected=routines?.items?.firstOrNull()?.id
+   } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+   catch(e:Exception) {notice=e.message ?: "Could not delete the routine."}
+   finally {busy=false}
+  }
  })
 }
 
 @Composable internal fun QuickActionContent(action:MenuAction,maps:MapChoices?=null,routines:RoutineChoices?=null,selected:String?=null,
- loading:Boolean=false,busy:Boolean=false,notice:String?=null,onDone:()->Unit={},onRefresh:()->Unit={},onSelect:(String)->Unit={},onConfirm:()->Unit={}) {
+ loading:Boolean=false,busy:Boolean=false,notice:String?=null,onDone:()->Unit={},onRefresh:()->Unit={},onSelect:(String)->Unit={},onConfirm:()->Unit={},onDelete:(String)->Unit={}) {
  var confirm by remember {mutableStateOf(false)}
+ var deleting by remember {mutableStateOf<DisinfectionTask?>(null)}
  val title=when(action) {MenuAction.MAPS->"Select map";MenuAction.ROUTINES->"Routines";else->"Go to charger"}
  Column(Modifier.fillMaxSize().background(ToolsColors.Background).padding(horizontal=40.dp,vertical=12.dp)) {
   SettingsHeading(title,"Back to robot",onDone)
@@ -149,6 +165,9 @@ internal object RobotShortcuts {
        Text(name,color=Color.White,fontSize=22.sp)
        if(action==MenuAction.ROUTINES) routines?.items?.firstOrNull {it.id==id}?.let {Text("${it.stops.size} stops · ${it.rounds} "+if(it.rounds==1) "round" else "rounds",color=ToolsColors.Muted,fontSize=16.sp)}
       }
+      if(action==MenuAction.ROUTINES) TextButton(onClick={deleting=routines?.items?.firstOrNull {it.id==id}},enabled=!busy && !loading) {
+       Text("Delete",color=ToolsColors.Amber,fontSize=18.sp)
+      }
       if(action==MenuAction.MAPS && id==maps?.current) Text("In use",color=ToolsColors.Green,fontSize=16.sp)
      }
      HorizontalDivider(color=ToolsColors.Line)
@@ -159,6 +178,12 @@ internal object RobotShortcuts {
     Text(if(busy) "Please wait…" else if(action==MenuAction.MAPS) "Use map" else "Start routine",fontSize=18.sp)
    }
   }
+ }
+ deleting?.let {routine->
+  AlertDialog(onDismissRequest={deleting=null},title={Text("Delete ${routine.name}?")},
+   text={Text("Remove this saved routine from the robot? A running routine cannot be deleted.")},
+   confirmButton={TextButton(onClick={deleting=null;onDelete(routine.id)},enabled=!busy){Text("Delete")}},
+   dismissButton={TextButton(onClick={deleting=null}){Text("Cancel")}})
  }
  if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(action==MenuAction.MAPS) "Use this map?" else "Start this routine?")},
   text={Text(if(action==MenuAction.MAPS) "The robot assumes it is at this map's charging pile after switching. Check or set its position on your phone before moving." else if(routines?.items?.firstOrNull {it.id==selected}?.lampsOff==true) "This is a route test. The robot will move between the saved stops with UV off." else "The robot will move between the saved stops and run the selected UV routine. Clear the area before starting.")},
