@@ -91,7 +91,14 @@ object Signage {
         (s.chargeWhy?.let { it == ChargeController.LOW } ?: (s.chargeReason?.startsWith(ChargeController.LOW) == true))
 
     /** E-stop is persistent header state, not a reason to eject a diagnostic/setup page. */
-    fun interruptsNavigation(s: AgentState?): Boolean = of(s).level in setOf(Level.DANGER, Level.WARNING, Level.CAUTION, Level.STOP)
+    fun interruptsNavigation(s: AgentState?): Boolean {
+        val sign = of(s)
+        // The screen's own map page drives the robot: its motion (or docking) must not close the page
+        // that is driving it. The UV pages still win: the page can't hold the robot while UV may be on.
+        if (sign.page in setOf(Page.MOVING, Page.TO_CHARGER) && s?.charge !in CHARGE_TRIP &&
+            s?.faults?.contains(Fault.SCREEN_DRIVE.name) == true) return false
+        return sign.level in setOf(Level.DANGER, Level.WARNING, Level.CAUTION, Level.STOP)
+    }
 
     /** With no serial data at all, the board and status faults just repeat it. */
     private fun notReadyLines(faults: List<Fault>): List<String> {
