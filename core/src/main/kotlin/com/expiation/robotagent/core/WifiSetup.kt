@@ -14,7 +14,7 @@ import java.security.MessageDigest
  */
 class WifiSetup(private val t: Tuning, private val wire: Wire) {
     /** The head unit's side, from Android. [ssid] and [ip] as Android reports them, once joined. */
-    data class Head(val ok: Boolean, val detail: String, val ssid: String? = null, val ip: String? = null)
+    data class Head(val ok: Boolean, val detail: String, val ssid: String? = null, val ip: String? = null, val prefixLength: Int? = null)
 
     data class Report(
         val ssid: String,
@@ -113,7 +113,7 @@ class WifiSetup(private val t: Tuning, private val wire: Wire) {
             same == false -> "Different networks: the phone can't reach both"
             headSsid == null -> "Couldn't read the head unit's network name"
             navSsid == null -> "The navigation computer didn't say which network it is on"
-            navIp != null && st.head.ip != null && navIp.substringBeforeLast('.') != st.head.ip.substringBeforeLast('.') ->
+            sameSubnet(st.head.ip, navIp, st.head.prefixLength) == false ->
                 "Same network name, but the addresses look like different subnets"
             else -> null
         }
@@ -138,6 +138,25 @@ class WifiSetup(private val t: Tuning, private val wire: Wire) {
     }
 
     companion object {
+        /** Only compare ranges when Android supplied the actual prefix; never assume /24. */
+        internal fun sameSubnet(head:String?,nav:String?,prefix:Int?):Boolean? {
+            if(prefix==null || prefix !in 0..32) return null
+            fun address(text:String?):Long? {
+                val octets=text?.split('.') ?: return null
+                if(octets.size!=4) return null
+                var value=0L
+                for(octet in octets) {
+                    val n=octet.toIntOrNull()?.takeIf {it in 0..255} ?: return null
+                    value=(value shl 8) or n.toLong()
+                }
+                return value
+            }
+            val a=address(head) ?: return null
+            val b=address(nav) ?: return null
+            val mask=if(prefix==0) 0L else (0xffffffffL shl (32-prefix)) and 0xffffffffL
+            return (a and mask)==(b and mask)
+        }
+
         private val IPV4 = Regex("""\b(\d{1,3}\.){3}\d{1,3}\b""")
 
         /** `ip:<ssid>:<address>` [CODE: RobotActionController.getHostIp] → (ssid, address). */

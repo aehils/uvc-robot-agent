@@ -34,7 +34,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
+
+/** Android's network-saving activity may never return on some head units. */
+internal suspend fun awaitWifiPrompt(result:CompletableDeferred<Boolean>,timeoutMs:Long=45_000):Boolean? =
+ withTimeoutOrNull(timeoutMs) {result.await()}
 
 @Composable
 fun WifiSetupScreen(onDone:()->Unit) {
@@ -84,9 +89,9 @@ private fun WifiPick() {
         if(submitting || busy) return
         val name = ssid.trim()
         val pw = pwd
-        pwd = ""
         error = WifiJoin.problem(name, pw)
         if (error != null) return
+        pwd = ""
         keyboard?.hide()
         submitting=true
         scope.launch {
@@ -108,13 +113,19 @@ private fun WifiPick() {
                         else {
                             val d = CompletableDeferred<Boolean>().also { ask = it }
                             askLauncher.launch(i)
-                            if (d.await()) withContext(Dispatchers.IO) { head.waitFor(name, null) }
-                            else WifiSetup.Head(false, "Not saved on the head unit")
+                            val accepted=awaitWifiPrompt(d)
+                            val current=head.connection()
+                            when {
+                                current.connected && current.ssid==name -> WifiSetup.Head(true,"Connected",name,current.ip)
+                                accepted==true -> withContext(Dispatchers.IO) { head.waitFor(name, null) }
+                                accepted==null -> WifiSetup.Head(false,"Android's Wi-Fi prompt did not finish. Close the Android prompt, then retry and accept Save or Connect.")
+                                else -> WifiSetup.Head(false,"Android did not save the network. Retry and accept Save or Connect in the Android prompt.")
+                            }
                         }
                     }
                 }
             }
-            AgentHub.wifiHeadDone(r)
+            AgentHub.wifiHeadDone(if(r.ok) r.copy(prefixLength=head.prefixLength(r.ip)) else r)
           } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
           catch(_:Exception) {
             if(began) AgentHub.wifiHeadDone(WifiSetup.Head(false,"Android could not finish Wi-Fi setup. Try again."))
@@ -174,7 +185,7 @@ private fun WifiPick() {
 
 internal data class WifiOutcome(val title:String,val detail:String,val good:Boolean=false,val warning:Boolean=false)
 internal fun wifiOutcome(st:WifiSetup.State):WifiOutcome=when(st) {
- is WifiSetup.State.HeadJoining->WifiOutcome("Connecting display","Navigation will follow when the display is connected.")
+ is WifiSetup.State.HeadJoining->WifiOutcome("Connecting display","Accept Save or Connect in Android’s Wi-Fi prompt. Navigation will follow after the display connects.")
  is WifiSetup.State.NavJoining->WifiOutcome("Connecting navigation","The display is connected. Joining the navigation computer next.")
  is WifiSetup.State.Checking->WifiOutcome("Checking the connection","Verifying that both computers are on the same network.")
  is WifiSetup.State.Done->when {

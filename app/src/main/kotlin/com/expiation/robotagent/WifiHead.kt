@@ -4,6 +4,8 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.SupplicantState
 import android.net.wifi.WifiConfiguration
 import android.net.wifi.WifiManager
@@ -69,6 +71,14 @@ class WifiHead(context: Context) {
         val connected=info?.supplicantState==SupplicantState.COMPLETED && ip!=null
         WifiConnection(enabled,connected,name.takeIf {connected},ip.takeIf {connected})
     } catch (_:Exception) { WifiConnection() }
+
+    /** Android's actual address prefix, including wider guest networks such as /22. */
+    internal fun prefixLength(ip:String?):Int? = try {
+        val cm=ctx.getSystemService(ConnectivityManager::class.java)
+        cm.allNetworks.asSequence().filter {cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true}
+            .mapNotNull {cm.getLinkProperties(it)}.flatMap {it.linkAddresses.asSequence()}
+            .firstOrNull {it.address.hostAddress==ip}?.prefixLength
+    } catch (_:Exception) {null}
 
     /** E10: this head unit's signal and band, for the state. Reads no network name. Never throws. */
     @Suppress("DEPRECATION")
