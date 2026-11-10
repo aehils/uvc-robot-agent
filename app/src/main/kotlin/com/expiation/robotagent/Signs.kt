@@ -6,6 +6,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
@@ -191,6 +192,23 @@ private fun SignalBand(word: String, level: Level) {
 
 internal val LocalWifiConnection = staticCompositionLocalOf { WifiConnection() }
 
+/** Back to the home page from a tools screen; null on the home page itself, which then shows no home icon. */
+internal val LocalGoHome = staticCompositionLocalOf<(() -> Unit)?> { null }
+
+/** A house outline: roof, walls and door, drawn so no icon library is needed. */
+@Composable
+private fun HomeGlyph(color: Color, modifier: Modifier) {
+    Canvas(modifier) {
+        val w = size.width; val h = size.height; val sw = w * .09f
+        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        drawPath(Path().apply { moveTo(w * .08f, h * .48f); lineTo(w * .5f, h * .1f); lineTo(w * .92f, h * .48f) }, color, style = stroke)
+        drawPath(Path().apply {
+            moveTo(w * .2f, h * .4f); lineTo(w * .2f, h * .9f); lineTo(w * .8f, h * .9f); lineTo(w * .8f, h * .4f)
+        }, color, style = stroke)
+        drawPath(Path().apply { moveTo(w * .41f, h * .9f); lineTo(w * .41f, h * .64f); lineTo(w * .59f, h * .64f); lineTo(w * .59f, h * .9f) }, color, style = stroke)
+    }
+}
+
 internal enum class MenuAction { PHONE, WIFI, ROUTINES, CHARGER, MAPS }
 internal val LocalMenuActions=staticCompositionLocalOf<(MenuAction)->Unit> { {} }
 /** Cancel on the TRIP STOPPED page. */
@@ -221,11 +239,21 @@ private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit
     val ink = if (integrated && sign.page != Page.UV_ON) SignColors.Black else SignColors.White
     val background = if (integrated || sign.title == "PHONE CONNECTION LOST") screenColor(sign) else SignColors.Ink
     Row(Modifier.fillMaxWidth().height(u(72)).background(background).padding(start = u(16), end = u(32)), verticalAlignment = Alignment.CenterVertically) {
+        val goHome = LocalGoHome.current
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-            Icon(painterResource(R.drawable.expiation_logo_white), contentDescription = "Expiation",
-                tint = ink, modifier = Modifier.width(u(48)).height(u(40)))
-            Spacer(Modifier.width(u(10)))
-            Text("Robot", color = ink, fontSize = t(26), fontWeight = FontWeight.Bold)
+            // Away from the home page, the whole brand group is the way back to it.
+            val brand = if (goHome == null) Modifier else Modifier.clip(RoundedCornerShape(u(12)))
+                .clickable(onClickLabel = "Go to home page", onClick = goHome).padding(horizontal = u(8), vertical = u(6))
+            Row(brand.semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically) {
+                Icon(painterResource(R.drawable.expiation_logo_white), contentDescription = "Expiation",
+                    tint = ink, modifier = Modifier.width(u(48)).height(u(40)))
+                Spacer(Modifier.width(u(10)))
+                Text("Robot", color = ink, fontSize = t(26), fontWeight = FontWeight.Bold)
+                if (goHome != null) {
+                    Spacer(Modifier.width(u(14)))
+                    HomeGlyph(ink, Modifier.size(u(30)).semantics { contentDescription = "Home" })
+                }
+            }
         }
         EStopIndicator(state, if (integrated) { if (sign.page == Page.UV_ON) SignColors.CautionYellow else Color(0xFF640014) } else Color(0xFFFF8196), emphasized = integrated && sign.page == Page.UV_ON)
         Spacer(Modifier.width(u(20)))
