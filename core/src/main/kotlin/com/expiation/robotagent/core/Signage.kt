@@ -73,6 +73,7 @@ object Signage {
     private fun afterRun(s: AgentState): Sign = when (s.lastOffKind) {
         OffKind.TIME_UP -> Sign(Page.RUN_DONE, Level.CALM, null, "UV OFF", lines = listOf("Disinfection run complete"))
         OffKind.LOST_PHONE -> Sign(Page.UV_OFF, Level.INFO, null, "PHONE CONNECTION LOST", lines = listOf("RUN INTERRUPTED", "RECONNECT YOUR PHONE"))
+        OffKind.BLOCKED -> Sign(Page.UV_OFF, Level.CAUTION, null, "UV OFF", lines = listOf("Movement kept UV off"))
         OffKind.PERSON -> Sign(Page.UV_OFF, Level.CAUTION, null, "UV OFF", lines = listOf("Movement detected"))
         OffKind.FAULT -> Sign(Page.UV_OFF, Level.INFO, null, "ROBOT NEEDS ATTENTION", lines = listOfNotNull(s.lastOffReason))
         OffKind.STOPPED, null -> Sign(Page.UV_OFF, Level.INFO, null, "UV OFF", lines = listOf("Stopped"))

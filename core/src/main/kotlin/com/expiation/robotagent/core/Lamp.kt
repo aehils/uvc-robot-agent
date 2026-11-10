@@ -55,7 +55,9 @@ sealed interface LampState {
 data class Decision(val accepted: Boolean, val reasons: List<String>, val requestId: String)
 
 /** Why the last run ended, for the robot's screen. */
-enum class OffKind { TIME_UP, LOST_PHONE, STOPPED, FAULT, PERSON }
+enum class OffKind { TIME_UP, LOST_PHONE, STOPPED, FAULT, PERSON,
+    /** Movement held the lamps off for [Tuning.uvBlockedLimitMs] in a row: the run gives up (a routine skips the stop). */
+    BLOCKED }
 
 data class LampEvent(val at: Long, val what: String, val detail: String)
 
@@ -82,6 +84,8 @@ class LampController(private val t: Tuning, private val wire: Wire) {
     var lastRunOnMs = 0L; private set
     var lastRunPersonPauses = 0; private set
 
+    /** When movement last started holding the lamps off, until they light again. */
+    private var blockedSince: Long? = null
     private var offLeft = 0
     private var nextOffAt = 0L
     private var lastOffSentAt: Long? = null
@@ -115,6 +119,7 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         leaseAt = now
         runOnMs = 0
         runPersonPauses = 0
+        blockedSince = null
         state = LampState.Countdown(now + countdownMs, lampMs, since = now)
         event(now, "countdown", "${lampMs / 1000} s of UV after ${countdownMs / 1000} s, from ${source.name.lowercase()}")
         return d
@@ -169,6 +174,11 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         faults.firstOrNull { it.hard && (lit || it != Fault.MOVING) }?.let { stop(it.text, now, OffKind.FAULT); return }
         val moving = Fault.MOVING in faults
         val person = Fault.PERSON in faults
+        // Movement can't hold a run off for ever (a fan, a curtain): after the limit in a row, it gives up.
+        if (state is LampState.PersonWait || (state as? LampState.Countdown)?.resume == true) {
+            val since = blockedSince ?: now.also { blockedSince = it }
+            if (now - since >= t.uvBlockedLimitMs) { stop(BLOCKED_TEXT, now, OffKind.BLOCKED); return }
+        }
         val clear = sensorClearForMs
         fun movedSince(t0: Long) = clear == null || clear < now - t0
         when (val st = state) {
@@ -213,6 +223,7 @@ class LampController(private val t: Tuning, private val wire: Wire) {
     }
 
     private fun lampsOn(now: Long, ms: Long) {
+        blockedSince = null
         wire.send(Cmd.LAMP_ON)
         state = LampState.On(now, now + ms)
         event(now, "on", "Lamps ON for ${ms / 1000} s")
@@ -251,5 +262,9 @@ class LampController(private val t: Tuning, private val wire: Wire) {
     private fun event(now: Long, what: String, detail: String) {
         events.addLast(LampEvent(now, what, detail))
         while (events.size > 200) events.removeFirst()
+    }
+
+    companion object {
+        const val BLOCKED_TEXT = "Movement kept the UV off for 10 minutes"
     }
 }

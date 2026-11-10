@@ -81,7 +81,7 @@ class ChargeController(private val t: Tuning, private val wire: Wire, private va
         data object Locked : State
         /** [why]: "Battery low", or why it was asked for (see [request]). */
         data class Warning(val endsAt: Long, val why: String = LOW) : State
-        data class Going(val since: Long, val dockOnly: Boolean, val movedAt: Long? = null, val why: String = LOW) : State
+        data class Going(val since: Long, val dockOnly: Boolean, val movedAt: Long? = null, val why: String = LOW, val point: String? = null) : State
         data class Failed(val reason: String, val at: Long) : State
         data class Snoozed(val until: Long) : State
     }
@@ -195,7 +195,7 @@ class ChargeController(private val t: Tuning, private val wire: Wire, private va
         asked = null
         val cmd: Out = if (atPile) Cmd.DOCK_START else NavToPoint(point)
         wire.send(cmd)
-        state = State.Going(now, dockOnly = atPile, why = why)
+        state = State.Going(now, dockOnly = atPile, why = why, point = if (atPile) null else point)
         event(now, "going", if (atPile) "Docking where it is (dock:start)" else "Driving to $point")
     }
 
@@ -205,6 +205,16 @@ class ChargeController(private val t: Tuning, private val wire: Wire, private va
         lastResult = reason
         state = State.Failed(reason, now)
         event(now, "failed", reason)
+    }
+
+    /** The navigation computer said no to our trip (a point not on the map, say): fail now with its reason, not after [Tuning.chargeStartMs]. */
+    fun onNavResult(m: Msg.NavResult, now: Long) {
+        val st = state as? State.Going ?: return
+        if (st.point == null || m.name.trim() != st.point) return
+        when {
+            m.refused -> fail("The robot refused the trip to ${st.point} (code ${m.code}). Is it on the map?", now)
+            m.failed -> fail("The trip to ${st.point} failed (code ${m.code})", now)
+        }
     }
 
     /** STOP from anywhere: a trip or its warning is called off, and none starts for a while. */

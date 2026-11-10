@@ -20,7 +20,7 @@ class TasksTest {
     @Test fun aReportReadsPlainly() {
         val task = DisinfectionTask("a", "Ward A", listOf(TaskStop("Bed 1", 5), TaskStop("Bed 2", 5)))
         val r = TaskReport(task, false, "battery low", listOf(StopResult(1, "Bed 1", StopOutcome.DONE)))
-        assertEquals("Ward A ended", r.title)
+        assertEquals("Ward A ended incomplete", r.title)
         assertEquals("1 of 2 points done · battery low", r.detail)
         assertFalse(r.good)
         assertEquals("1 of 2 points done · battery low · phone away 1:05", r.copy(phoneAwayMs = 65_000).detail)

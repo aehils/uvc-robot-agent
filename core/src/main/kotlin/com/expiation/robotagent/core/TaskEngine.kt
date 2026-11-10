@@ -90,6 +90,8 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
     private data class Trip(
         val point: TaskPoint, val sentAt: Long?, val undockUntil: Long? = null, val movedAt: Long? = null,
         val stillSince: Long? = null, val arrived: Boolean = false, val failed: String? = null,
+        /** A "cancelled" line for this point: real only if the robot then stays still ([CANCEL_CONFIRM_MS]). */
+        val cancelledAt: Long? = null,
     )
 
     // ------------------------------------------------------------------ routines kept on the robot (R22)
@@ -269,15 +271,15 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
     fun onNavResult(m: Msg.NavResult, now: Long) {
         val tr = trip ?: return
         if (tr.sentAt == null) return
-        val why = when {
-            m.refused -> "the robot refused the trip (code ${m.code})"
-            m.failed -> "the trip failed (code ${m.code})"
-            m.cancelled -> "the trip was cancelled"
-            else -> null
-        }
+        // Only lines about this trip's point. On our robot (2026-11-09/10) stale `{4 0 -1 ..}` and
+        // `{4 0 Point 1 ..}` lines keep coming for up to 3 min after a cancel, so a "cancelled" line is
+        // only taken as real once the robot stays still after it ([tickTrip]).
+        if (m.name.trim() != tr.point.name) return
         trip = when {
-            why != null -> tr.copy(failed = why)
-            m.arrived && (m.name == tr.point.name || m.name.isBlank()) -> tr.copy(arrived = true)
+            m.refused -> tr.copy(failed = "the robot refused the trip (code ${m.code})")
+            m.failed -> tr.copy(failed = "the trip failed (code ${m.code})")
+            m.cancelled -> if (tr.cancelledAt == null) tr.copy(cancelledAt = now) else tr
+            m.arrived -> tr.copy(arrived = true)
             else -> tr
         }
     }
@@ -333,6 +335,16 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
                 val lamp = host.lamp
                 if (lamp.session?.requestId == lampRequestId) return
                 val ours = lamp.lastRunRequestId == lampRequestId
+                // Movement kept the lamps off too long here: skip this stop, go on with the rest (2026-11-10).
+                if (ours && lamp.lastOffKind == OffKind.BLOCKED) {
+                    event(r.now, "skipped", "Task: ${run.stop.point} skipped: ${LampController.BLOCKED_TEXT.lowercase()}")
+                    this.run = run.copy(
+                        stage = TaskStage.LampsOff,
+                        results = run.results + StopResult(run.round, run.stop.point, StopOutcome.SKIPPED, run.uvDoneMs + lamp.lastRunOnMs,
+                            run.personPauses + lamp.lastRunPersonPauses),
+                    )
+                    return
+                }
                 if (!ours || lamp.lastOffKind != OffKind.TIME_UP)
                     return endTask(if (ours) plain(lamp.lastOffReason) else "the lamps went off", r, null)
                 this.run = run.copy(
@@ -396,6 +408,8 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
             return null
         }
         x = if (r.moving) x.copy(movedAt = now, stillSince = null) else x.copy(stillSince = x.stillSince ?: now)
+        // A "cancelled" line the robot drove on through was a stale one: forget it.
+        x.cancelledAt?.let { c -> if (r.moving && now - c > CANCEL_GRACE_MS) x = x.copy(cancelledAt = null) }
         trip = x
         val sent = x.sentAt!!
         val still = x.stillSince
@@ -403,6 +417,8 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
         val blocker = r.faults.firstOrNull { it in Agent.TRAVEL_BLOCKERS }
         return when {
             x.failed != null -> TripEnd.Failed(x.failed)
+            x.cancelledAt != null && still != null && now - x.cancelledAt >= CANCEL_CONFIRM_MS && now - still >= CANCEL_CONFIRM_MS ->
+                TripEnd.Failed("the trip was cancelled")
             blocker != null -> TripEnd.Failed(blocker.text)
             x.arrived -> if (r.moving) null else TripEnd.Arrived
             x.movedAt == null && now - sent > t.tripStartMs ->
@@ -616,6 +632,10 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
     }
 
     companion object {
+        /** How long the robot must stay still after a "cancelled" line for it to count. GUESS. */
+        const val CANCEL_CONFIRM_MS = 2_000L
+        /** Still moving this long after a "cancelled" line: it was a stale one (a real cancel stops the robot well within it). GUESS. */
+        const val CANCEL_GRACE_MS = 3_000L
         const val PHONE_AWAY = "Phone away, finishing the routine"
         /** Faults that refuse lamps but aren't the routine's to report before it starts. */
         private val NOT_UV_BLOCKERS = setOf(Fault.SENSOR_OFF, Fault.SENSOR_NO_ANSWER, Fault.MOVING, Fault.CHARGE_TRIP)

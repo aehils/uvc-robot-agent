@@ -2,6 +2,23 @@
 
 Updated 9 November 2026. This is the review register for deliberately postponed decisions. An entry is not an instruction to implement it later: each item must be reconsidered and may be left out permanently.
 
+## Decided 2026-11-10 (the user): nothing below is deferred any more
+
+| Item | Decision | Follow-up |
+|---|---|---|
+| D01 pairing enforcement | **Kept, required by default.** The phone says so up front (Right Now, Pair now) and can forget a pairing. Wrong tries stay unlimited; each caller has its own 0.2 s gap and all callers together get 10 tries a second | None |
+| D01 revocation | The robot's engineering view already forgets every paired phone; a phone can forget its own | None |
+| D01 adb over Wi-Fi (root shell on port 5555) | **Off at delivery.** USB adb stays for updates and support | Packaging visit step (`ROBOT_PACKAGING_10MIN.md`) |
+| D01 the navigation computer's web API (no login: any device on the Wi-Fi can switch the lamps directly) | **Look into locking it** so only the head unit can reach it. We own the robot | Investigation, after delivery prep |
+| D01 authenticated transport (plain HTTP: a listener could copy a token) | **Add encryption later**: HTTPS on the phone link, with a robot certificate the phone trusts at pairing | Build later |
+| D02 PIN before Wi-Fi setup | **Closed: no PIN, permanently.** Changing networks stays easy at the robot. The dormant PIN utility may be removed | None |
+
+Also decided 2026-11-10: the robot works the same with or without a phone (R25's wait and R27's no-phone charge removed); everything is enabled once installed (pairing, going to charge, routines); UV needs no development unlock.
+
+---
+
+History, as written before 2026-11-10:
+
 ## D01 — Authentication and stricter access controls
 
 **Status:** Deferred by the user. **Review outcome:** Undecided.

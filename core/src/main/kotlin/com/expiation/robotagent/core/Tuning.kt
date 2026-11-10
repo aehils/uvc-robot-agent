@@ -12,6 +12,8 @@ package com.expiation.robotagent.core
 data class Tuning(
     // Lamps (R3, R5)
     val maxLampMs: Long = 30 * 60_000L,          // same as the phone's MAX_UV_MINUTES
+    /** Movement holding the lamps off this long in a row ends the run; a routine skips the stop (decided 2026-11-10). */
+    val uvBlockedLimitMs: Long = 10 * 60_000L,
     val defaultCountdownMs: Long = 15_000L,      // GUESS
     val offRepeats: Int = 3,                     // GUESS: no read-back, so OFF is repeated
     val offRepeatGapMs: Long = 500L,             // GUESS
@@ -109,8 +111,6 @@ data class Tuning(
      * the lease either way.
      */
     val phoneAwayCarriesOn: Boolean = true,
-    /** R27: no phone this long after a routine ends, or while idle, and the robot goes to charge. GUESS */
-    val phoneAwayChargeMs: Long = 60_000L,
     /** A stop not reached is tried again for this long, then left out. The phone's TASK_RETRY_MS. CODE */
     val taskRetryMs: Long = 30_000L,
     /** Between tries. The phone's TASK_RETRY_GAP_MS. CODE */

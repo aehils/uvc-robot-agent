@@ -1,5 +1,7 @@
 package com.expiation.robotagent
 
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
@@ -121,7 +123,9 @@ fun Signboard(
                 StatusBand(headerState, sign, onEngineering, onExit)
                 if (!immersive(sign) && !normalMotion(sign)) sign.signalWord?.let { SignalBand(it, sign.level) }
 
-                Box(Modifier.weight(1f).fillMaxWidth()) {
+                // One spoken summary of the sign for a screen reader, announced when it changes; the drawings are decoration.
+                val spoken = listOfNotNull(sign.signalWord, sign.title, sign.big, *sign.lines.toTypedArray()).joinToString(". ")
+                Box(Modifier.weight(1f).fillMaxWidth().semantics { contentDescription = spoken; liveRegion = LiveRegionMode.Polite }) {
                     if ((pairCode != null || pairExpired) && Signage.canShowPairCode(sign.page) && state?.taskLine == null) PairingBody(pairCode, sign, onPairRefresh)
                     else Body(sign, state)
                 }
