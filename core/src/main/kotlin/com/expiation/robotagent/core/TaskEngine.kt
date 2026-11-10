@@ -49,6 +49,7 @@ interface TaskHost {
  * is back (R25).
  */
 class TaskEngine(private val t: Tuning, private val wire: Wire, private val store: TaskStore, private val host: TaskHost) {
+    var deletedRoutineIds: Set<String> = store.loadDeletedRoutineIds(); private set
     var routines: List<DisinfectionTask> = store.loadRoutines().map { it.coerced() }; private set
     /** Newest first, at most [TaskReport.MAX_HISTORY]. */
     var reports: List<TaskReport> = store.loadReports(); private set
@@ -110,7 +111,7 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
      */
     fun replaceRoutines(list: List<DisinfectionTask>, rev: String?): List<DisinfectionTask> {
         val clean = list.map { t -> t.coerced().let { if (it.id.isBlank()) it.copy(id = UUID.randomUUID().toString()) else it } }
-            .filter { it.name.isNotEmpty() && it.stops.isNotEmpty() }
+            .filter { it.name.isNotEmpty() && it.stops.isNotEmpty() && it.id !in deletedRoutineIds }
             .distinctBy { it.id }
         val running = run?.task?.let { r -> routines.firstOrNull { it.id == r.id } }?.takeIf { r -> clean.none { it.id == r.id } }
         routines = clean + listOfNotNull(running)
@@ -133,6 +134,8 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
     fun deleteRoutine(id: String): Boolean {
         if (run?.task?.id == id) return false
         val r = routines.firstOrNull { it.id == id } ?: return false
+        deletedRoutineIds = deletedRoutineIds + id
+        store.saveDeletedRoutineIds(deletedRoutineIds)
         routines = routines - r
         routinesRev = null
         store.saveRoutines(routines)
