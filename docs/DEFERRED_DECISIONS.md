@@ -8,7 +8,9 @@ Updated 9 November 2026. This is the review register for deliberately postponed 
 
 Current direction: prioritise a functioning, recoverable companion system. Avoid login, ownership and controller-takeover friction in this phase. Keep current identity checks and operating interlocks. This entry does not imply that all existing pairing/token behavior has been removed.
 
-Review later: phone authentication, pairing enforcement, revocation, authenticated transport and restrictions on the vendor control interface. Assess each separately against its practical benefit, added operator steps and recovery behavior. Keep STOP/OFF straightforward to reach.
+**Update 2026-11-10 (the user):** pairing is kept and required by default. The phone says so up front (Right Now, Pair now) and can forget a pairing. Still deferred: revocation from the robot, authenticated transport, restrictions on the navigation computer's web API.
+
+Review later: phone authentication, revocation, authenticated transport and restrictions on the vendor control interface. Assess each separately against its practical benefit, added operator steps and recovery behavior. Keep STOP/OFF straightforward to reach.
 
 Decide later:
 - [ ] Add specific controls with a documented benefit and usable recovery path.

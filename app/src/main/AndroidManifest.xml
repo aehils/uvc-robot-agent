@@ -30,7 +30,13 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Stage 2 (spec section 9): add HOME + DEFAULT here once the agent is proven. -->
+            <!-- Stage 2 (spec section 9, decided 2026-11-10 for delivery): the robot's home screen.
+                 It only becomes home once `agent home-on` disables Reeman's apps and sets it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.HOME" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
         </activity>
 
         <service android:name=".AgentService" android:exported="false" />

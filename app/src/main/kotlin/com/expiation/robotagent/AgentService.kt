@@ -58,6 +58,10 @@ object AgentHub {
     /** R15: where Wi-Fi setup is, for its screen. Holds no password. */
     val wifi = MutableStateFlow<WifiSetup.State>(WifiSetup.State.Idle)
     @Volatile internal var service: AgentService? = null
+    /** Cancel on the robot's TRIP STOPPED page. */
+    fun cancelStoppedTrip() = service?.post { it.cancelStoppedTrip() }
+    /** Resume on the TRIP STOPPED page. Blocks: call off the main thread. */
+    fun resumeStoppedTrip(): List<String> = service?.call { it.resumeStoppedTrip(SystemClock.elapsedRealtime()) } ?: listOf("The robot is not responding.")
 
     /** The setup PIN (R15). [PinGate.Result.NotSet] when the agent isn't running. */
     fun checkPin(pin: String): PinGate.Result = service?.pin?.check(pin) ?: PinGate.Result.NotSet
@@ -368,36 +372,36 @@ object RosHttp {
 }
 
 /**
- * R14: the charge trip moves the robot, so it has its own lock, the using a separate development gate:
- * locked unless the file exists, and every boot deletes it.
- *   adb -s <serial> shell run-as com.expiation.robotagent touch files/charge_unlocked
+ * R14: going to charge (idle auto-charge, Go to charger, R27) is on by default (decided 2026-11-10:
+ * everything is enabled once installed; the phone pairs). `files/charge_locked` turns it off, for
+ * engineering only; it stays across reboots.
+ *   off: adb -s <serial> shell run-as com.expiation.robotagent touch files/charge_locked
  */
 object ChargeUnlock {
-    fun file(c: Context) = File(c.filesDir, "charge_unlocked")
-    fun isUnlocked(c: Context) = file(c).exists()
-    fun clear(c: Context) { file(c).delete() }
+    fun lockFile(c: Context) = File(c.filesDir, "charge_locked")
+    fun isUnlocked(c: Context) = !lockFile(c).exists()
 }
 
 /**
- * Phase 2: routines drive the robot from point to point, so they have their own lock, the same
- * pattern again: locked unless the file exists, and every boot deletes it.
- *   adb -s <serial> shell run-as com.expiation.robotagent touch files/tasks_unlocked
+ * Phase 2: routines (and Resume on the robot's screen) are on by default, as [ChargeUnlock].
+ * `files/tasks_locked` turns them off, for engineering only; it stays across reboots.
+ *   off: adb -s <serial> shell run-as com.expiation.robotagent touch files/tasks_locked
  */
 object TasksUnlock {
-    fun file(c: Context) = File(c.filesDir, "tasks_unlocked")
-    fun isUnlocked(c: Context) = file(c).exists()
-    fun clear(c: Context) { file(c).delete() }
+    fun lockFile(c: Context) = File(c.filesDir, "tasks_locked")
+    fun isUnlocked(c: Context) = !lockFile(c).exists()
 }
 
 /**
- * Tokens are checked only while this file exists, until the phone supports them (brief B).
- * Unlike the lamp unlock it survives a reboot: it's the safer setting.
- *   on:  adb -s <serial> shell run-as com.expiation.robotagent touch files/require_pairing
- *   off: adb -s <serial> shell run-as com.expiation.robotagent rm files/require_pairing
+ * Pairing is required by default (decided 2026-11-10): lamp on, lease, sensor, settings, the
+ * voice test and routine starts need a paired phone's token; STOP, OFF and reading state never do.
+ * Only a `files/pairing_off` file turns it off, for engineering. It survives a reboot.
+ *   off: adb -s <serial> shell run-as com.expiation.robotagent touch files/pairing_off
+ *   on:  adb -s <serial> shell run-as com.expiation.robotagent rm files/pairing_off
  */
 object RequirePairing {
-    fun file(c: Context) = File(c.filesDir, "require_pairing")
-    fun isOn(c: Context) = file(c).exists()
+    fun offFile(c: Context) = File(c.filesDir, "pairing_off")
+    fun isOn(c: Context) = !offFile(c).exists()
 }
 
 /** Main process → guardian: "I'm alive" every 500 ms, and whether lamps could be lit. */

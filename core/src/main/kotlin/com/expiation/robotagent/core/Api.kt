@@ -119,6 +119,20 @@ class Api(
                 else Reply(200, Json.obj("ok" to true, "task" to Json.Raw(DisinfectionTask.toJson(saved))))
             }
         }
+        // {routines:[...], rev}: the phone that connected last hands over its whole list (see TaskEngine.replaceRoutines).
+        "POST /v1/routines/replace" -> {
+            val o = Json.parseOrNull(body) as? Map<*, *>
+            val list = o?.get("routines") as? List<*>
+            if (list == null) Reply(400, Json.obj("ok" to false, "reasons" to listOf("routines is missing or can't be read")))
+            else {
+                val parsed = list.mapNotNull { (it as? Map<*, *>)?.let { m -> runCatching { DisinfectionTask.fromJson(m) }.getOrNull() } }
+                val rev = (o["rev"] as? String)?.takeIf { it.isNotBlank() }
+                onAgent { a ->
+                    val kept = a.task.replaceRoutines(parsed, rev)
+                    Reply(200, Json.obj("ok" to true, "count" to kept.size, "rev" to a.task.routinesRev))
+                }
+            }
+        }
         "POST /v1/routines/delete" -> {
             val id = Json.field(body, "id")
             onAgent { a ->
@@ -172,7 +186,8 @@ class Api(
     companion object {
         /** Section 6: tokens for these, and never for STOP, OFF, pairing or reading state. */
         val NEEDS_TOKEN = setOf("POST /v1/lamp/on", "POST /v1/lease", "POST /v1/sensor", "POST /v1/settings", "POST /v1/voice/test",
-            "POST /v1/task/start", "POST /v1/task/resume", "POST /v1/routines/save", "POST /v1/routines/delete")
+            "POST /v1/task/start", "POST /v1/task/resume", "POST /v1/routines/save", "POST /v1/routines/delete",
+            "POST /v1/routines/replace")
         const val PAIR_FIRST = "Pair this phone with the robot first"
         const val WRONG_CODE = "Wrong code: check the robot's screen"
         const val CODE_EXPIRED = "This code has expired"

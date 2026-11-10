@@ -10,7 +10,7 @@ package com.expiation.robotagent.core
  */
 enum class Level { CALM, INFO, CAUTION, WARNING, DANGER, STOP }
 
-enum class Page { STARTING, READY, NOT_READY, COUNTDOWN, UV_ON, PAUSED, MOVING, ESTOP, RUN_DONE, UV_OFF, TO_CHARGER }
+enum class Page { STARTING, READY, NOT_READY, COUNTDOWN, UV_ON, PAUSED, MOVING, ESTOP, RUN_DONE, UV_OFF, TO_CHARGER, TRIP_STOPPED }
 
 data class Sign(
     val page: Page,
@@ -51,11 +51,17 @@ object Signage {
             // trip, no countdown: it says it's going when the wait starts, and again as it sets off ([Say]).
             s.charge in CHARGE_TRIP -> Sign(Page.TO_CHARGER, Level.CAUTION, null,
                 if (isLowBatteryReturn(s)) "BATTERY LOW" else "GOING TO CHARGE")
-            s.moving -> Sign(Page.MOVING, Level.CAUTION, "CAUTION", "ROBOT MOVING",
+            // Any other trip to the charger (the phone's Go to charger), from setting off until it charges.
+            s.toCharger && s.estop != true -> Sign(Page.TO_CHARGER, Level.CAUTION, null, "GOING TO CHARGE")
+            // A whole trip, not only while the wheels turn: a turn on the spot ends in a still moment.
+            s.moving || (s.tripGoal != null && s.estop != true) -> Sign(Page.MOVING, Level.CAUTION, "CAUTION", "ROBOT MOVING",
                 lines = listOfNotNull("Keep clear", s.taskLine, TaskEngine.PHONE_AWAY.takeIf { s.phoneAway }))
             // Phase 2, between stops: the routine's status is the page. "ROBOT STATUS" only tells the
             // screen which layout to use; the status itself is the headline (Signs.kt WelcomeBody).
             s.taskLine != null -> Sign(Page.READY, Level.CALM, null, "ROBOT STATUS", lines = listOf(s.taskLine))
+            // The e-stop ended a trip: say where it was going, until it's cancelled on the screen.
+            s.stoppedTrip != null -> Sign(Page.TRIP_STOPPED, Level.INFO, null, "TRIP STOPPED",
+                lines = listOf("Going to ${TripTracker.spoken(s.stoppedTrip)}", if (s.estop == true) "E-stop pressed" else "Stopped by the e-stop"))
             s.runEndedAgoMs != null && s.runEndedAgoMs < AFTER_RUN_MS && afterRunShown(s.lastOffKind, s.lastOffReason) -> afterRun(s)
             faults.any { it.hard && it != Fault.LOCKED && it != Fault.ESTOP } -> Sign(Page.NOT_READY, Level.INFO, null, "NOT READY",
                 lines = notReadyLines(faults))

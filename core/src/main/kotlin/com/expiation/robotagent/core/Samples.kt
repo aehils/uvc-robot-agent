@@ -23,6 +23,7 @@ object Samples {
         Page.MOVING to ready.copy(moving = true, charging = false),
         Page.TO_CHARGER to ready.copy(battery = 19, charging = false, charge = "going", chargeWhy = ChargeController.LOW,
             chargeReason = "Battery low: going to charge", lowBattery = 25),
+        Page.TRIP_STOPPED to ready.copy(estop = true, stoppedTrip = "Point 1", faults = listOf(Fault.ESTOP.name), charging = false),
         Page.ESTOP to ready.copy(estop = true, faults = listOf(Fault.LOCKED.name, Fault.ESTOP.name), charging = false),
         Page.RUN_DONE to ready.copy(lastOffKind = OffKind.TIME_UP, lastOffReason = "Time up", runEndedAgoMs = 5_000, charging = false),
         Page.UV_OFF to ready.copy(lastOffKind = OffKind.LOST_PHONE, lastOffReason = "Lost the phone: lamps off", runEndedAgoMs = 5_000, charging = false),

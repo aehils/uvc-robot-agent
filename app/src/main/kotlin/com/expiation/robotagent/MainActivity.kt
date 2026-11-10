@@ -65,7 +65,8 @@ private fun Root(preview: MutableState<String?>, onExit: () -> Unit) {
     LaunchedEffect(publicWarning) {
         if (publicWarning) { shortcut=null; engineering = false; wifi = false; preview.value = null }
     }
-    CompositionLocalProvider(LocalMenuActions provides {action->
+    CompositionLocalProvider(LocalCancelTrip provides { AgentHub.cancelStoppedTrip() },
+        LocalResumeTrip provides { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { AgentHub.resumeStoppedTrip() } }, LocalMenuActions provides {action->
         if(preview.value==null) {
             engineering=false;wifi=false;shortcut=null
             when(action) {

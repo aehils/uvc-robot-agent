@@ -1,0 +1,60 @@
+package com.expiation.robotagent.core
+
+/**
+ * The navigation trip under way, whoever sent it (the phone's GO or Go to charger, a routine,
+ * the charge trip), from `nav_result` over serial. Seen from our robot 2026-11-10 [TESTED]:
+ * `{6 0 Point 1 …}` taken, `{1 0 Point 1 6.3 …}` set off, `{3 0 charging_approach …}` there,
+ * `{4 0 Point 1 …}` cancelled, `{0 0 -1 …}` idle (ignored).
+ *
+ * So the screen shows ROBOT MOVING for a whole trip, not only while the wheels turn (a turn on
+ * the spot ends in a still moment); GOING TO CHARGE for a trip to the charger, through docking;
+ * and, when the e-stop ends a trip, where it was going until someone cancels it on the screen.
+ */
+class TripTracker(private val dockWaitMs: Long = DOCK_WAIT_MS) {
+    /** The goal's name while a trip is under way. */
+    var goal: String? = null; private set
+    /** The goal of a trip the e-stop ended, until [dismiss] or a new trip. */
+    var stopped: String? = null; private set
+    /** On the way to the charger, or arrived and docking, until it charges. */
+    var toCharger = false; private set
+    private var arrivedAt: Long? = null
+
+    fun onNavResult(r: Msg.NavResult, now: Long) {
+        val name = r.name.trim().takeIf { it.isNotEmpty() && it != "-1" }
+        when {
+            r.refused -> clear()
+            (r.state == 6 || r.state == 1) && name != null -> {
+                goal = name; stopped = null; toCharger = isCharger(name); arrivedAt = null
+            }
+            r.state == 3 -> {
+                // Arrived at the charger's approach point: it docks next, still "going to charge".
+                if (toCharger && r.code == 0) arrivedAt = now else toCharger = false
+                goal = null
+            }
+            r.state == 4 -> { goal = null; toCharger = false; arrivedAt = null }
+        }
+    }
+
+    /** The e-stop went down: any trip is cancelled (the agent sends the cancel), so remember where it was going. */
+    fun onEstopPressed() {
+        goal?.let { stopped = it }
+        clear()
+    }
+
+    fun tick(now: Long, charging: Boolean?) {
+        if (charging == true || arrivedAt?.let { now - it >= dockWaitMs } == true) { toCharger = false; arrivedAt = null }
+    }
+
+    /** Cancel on the screen, or something else starting (UV, a routine): forget the stopped trip. */
+    fun dismiss() { stopped = null }
+
+    private fun clear() { goal = null; toCharger = false; arrivedAt = null }
+
+    companion object {
+        /** After arriving at the approach point, how long docking may take before it stops counting as a charge trip. GUESS. */
+        const val DOCK_WAIT_MS = 60_000L
+        fun isCharger(name: String) = name == "charging_approach" || name.contains("charg", ignoreCase = true)
+        /** The goal as people say it. */
+        fun spoken(name: String) = if (isCharger(name)) "the charger" else name
+    }
+}

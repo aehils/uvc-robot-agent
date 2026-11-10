@@ -6,7 +6,7 @@ package com.expiation.robotagent.core
  * the script and the phone's link.
  *
  *   ./gradlew -q :core:fakeAgent                                then   AGENT_NO_ADB=1 tools/agent.sh watch
- *   AGENT_REQUIRE_PAIRING=1 ./gradlew -q :core:fakeAgent        tokens needed, as with files/require_pairing
+ *   AGENT_REQUIRE_PAIRING=0 ./gradlew -q :core:fakeAgent        no tokens needed, as with files/pairing_off (tokens are the default)
  *   AGENT_BATTERY=18 AGENT_CHARGE_UNLOCKED=1 ./gradlew -q :core:fakeAgent
  *       off its pile at 18%: idle auto-charge warns, sends the trip, and (the Sim never moves) fails
  *       with "didn't move", as it would on a robot showing a Confirm dialog
@@ -60,7 +60,7 @@ class FakeAgent(
 }
 
 fun main() {
-    val required = System.getenv("AGENT_REQUIRE_PAIRING") == "1"
+    val required = System.getenv("AGENT_REQUIRE_PAIRING") != "0" // required by default, as on the robot
     val battery = System.getenv("AGENT_BATTERY")?.toIntOrNull()
     val nav = System.getenv("AGENT_NAV") == "1"
     FakeAgent(requirePairing = required, battery = battery, chargeUnlocked = System.getenv("AGENT_CHARGE_UNLOCKED") == "1", nav = nav,

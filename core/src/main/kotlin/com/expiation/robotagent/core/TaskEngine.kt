@@ -20,7 +20,7 @@ data class RobotNow(
 interface TaskHost {
     val lamp: LampController
     val charge: ChargeController
-    /** The drive lock (`files/tasks_unlocked`): routines drive the robot. */
+    /** The drive lock (off with `files/tasks_locked`): routines drive the robot. */
     val tasksUnlocked: Boolean
     fun lampOn(forMs: Long, countdownMs: Long, controller: String, requestId: String, now: Long): Decision
     fun lampsOff(reason: String, now: Long, kind: OffKind)
@@ -94,11 +94,35 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
 
     // ------------------------------------------------------------------ routines kept on the robot (R22)
 
+    /**
+     * The fingerprint a phone sent with the list it gave in [replaceRoutines], shown in the state so
+     * a phone that connects again can see its list is already here and send nothing. Null after
+     * any other change, or when the running routine had to be kept.
+     */
+    var routinesRev: String? = null; private set
+
+    /**
+     * The routines of the phone that connected last, in place of the ones before (the robot keeps
+     * one phone's set, for its own screen). The routine under way stays until the next list. Lists
+     * with no name or no stops are left out.
+     */
+    fun replaceRoutines(list: List<DisinfectionTask>, rev: String?): List<DisinfectionTask> {
+        val clean = list.map { t -> t.coerced().let { if (it.id.isBlank()) it.copy(id = UUID.randomUUID().toString()) else it } }
+            .filter { it.name.isNotEmpty() && it.stops.isNotEmpty() }
+            .distinctBy { it.id }
+        val running = run?.task?.let { r -> routines.firstOrNull { it.id == r.id } }?.takeIf { r -> clean.none { it.id == r.id } }
+        routines = clean + listOfNotNull(running)
+        routinesRev = rev?.takeIf { running == null }
+        store.saveRoutines(routines)
+        return routines
+    }
+
     /** Adds [task], or replaces the saved one with its id; a blank id is a new one. Null if it has no name or stops. */
     fun saveRoutine(task: DisinfectionTask): DisinfectionTask? {
         val r = task.coerced().let { if (it.id.isBlank()) it.copy(id = UUID.randomUUID().toString()) else it }
         if (r.name.isEmpty() || r.stops.isEmpty()) return null
         routines = if (routines.any { it.id == r.id }) routines.map { if (it.id == r.id) r else it } else routines + r
+        routinesRev = null
         store.saveRoutines(routines)
         return r
     }
@@ -108,6 +132,7 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
         if (run?.task?.id == id) return false
         val r = routines.firstOrNull { it.id == id } ?: return false
         routines = routines - r
+        routinesRev = null
         store.saveRoutines(routines)
         return true
     }
