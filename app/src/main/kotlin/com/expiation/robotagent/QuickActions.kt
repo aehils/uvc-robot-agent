@@ -70,6 +70,29 @@ internal object RobotShortcuts {
    confirmed=true
   } finally {service.call {it.finishLocalMapChange(confirmed)}}
  }
+ private fun manageMap(id:String, path:String, alias:String?=null) {
+  val service=agent();val ip=address()
+  val errors=service.call {it.beginLocalMapChange(SystemClock.elapsedRealtime())} ?: error("The robot is not responding.")
+  check(errors.isEmpty()) {errors.joinToString("\n")}
+  var confirmed=false
+  try {
+   if(path=="/cmd/trash_map") {
+    val current=obj(request(ip,"/reeman/current_map"))["name"] as? String
+    check(current!=null) {"Could not confirm the map in use. Refresh and try again."}
+    check(current!=id) {"Switch to another map before deleting this map."}
+   }
+   val body=if(alias==null) Json.obj("name" to id) else Json.obj("name" to id,"alias" to alias)
+   request(ip,path,body)
+   confirmed=true
+  } finally {service.call {it.finishLocalMapChange(confirmed,invalidatePoints=false)}}
+ }
+ fun renameMap(id:String,name:String) {
+  val clean=name.trim()
+  require(clean.isNotEmpty() && clean.length<=32) {"Use a map name between 1 and 32 characters."}
+  manageMap(id,"/cmd/rename_map",clean)
+ }
+ fun deleteMap(id:String)=manageMap(id,"/cmd/trash_map")
+ fun restoreMap(id:String)=manageMap(id,"/cmd/restore_map")
  fun routines():RoutineChoices=RoutineChoices(agent().call {it.task.routines.toList()} ?: error("The robot is not responding."))
  fun deleteRoutine(id:String) {
   val deleted=agent().call {it.task.deleteRoutine(id)} ?: error("The robot is not responding.")
@@ -95,6 +118,18 @@ internal object RobotShortcuts {
  var loading by remember {mutableStateOf(true)}
  var busy by remember {mutableStateOf(false)}
  var notice by remember {mutableStateOf<String?>(null)}
+ var trashedMap by remember {mutableStateOf<RobotMapChoice?>(null)}
+ fun updateMap(operation:()->Unit, onSuccess:()->Unit={}) {scope.launch {
+  busy=true;notice=null
+  try {
+   withContext(Dispatchers.IO) {operation()}
+   onSuccess()
+   maps=withContext(Dispatchers.IO) {RobotShortcuts.maps()}
+   if(maps?.items?.none {it.id==selected}==true) selected=maps?.current
+  } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+  catch(e:Exception) {notice=e.message ?: "Could not update maps. Refresh to check the robot."}
+  finally {busy=false}
+ }}
  fun load() {scope.launch {
   loading=true;notice=null
   try {withContext(Dispatchers.IO) {
@@ -122,7 +157,10 @@ internal object RobotShortcuts {
    catch(e:Exception) {notice=e.message ?: "The robot could not complete the request."}
    finally {busy=false}
   }
- },onDelete={id->
+ },onRenameMap={id,name->updateMap({RobotShortcuts.renameMap(id,name)})},
+ onDeleteMap={map->updateMap({RobotShortcuts.deleteMap(map.id)},{trashedMap=map})},
+ trashedMap=trashedMap,onRestoreMap={trashedMap?.let {map->updateMap({RobotShortcuts.restoreMap(map.id)},{trashedMap=null})}},
+ onDelete={id->
   scope.launch {
    busy=true;notice=null
    try {
@@ -137,10 +175,15 @@ internal object RobotShortcuts {
 }
 
 @Composable internal fun QuickActionContent(action:MenuAction,maps:MapChoices?=null,routines:RoutineChoices?=null,selected:String?=null,
- loading:Boolean=false,busy:Boolean=false,notice:String?=null,onDone:()->Unit={},onRefresh:()->Unit={},onSelect:(String)->Unit={},onConfirm:()->Unit={},onDelete:(String)->Unit={}) {
+ loading:Boolean=false,busy:Boolean=false,notice:String?=null,onDone:()->Unit={},onRefresh:()->Unit={},onSelect:(String)->Unit={},onConfirm:()->Unit={},onDelete:(String)->Unit={},
+ onRenameMap:(String,String)->Unit={_,_->},onDeleteMap:(RobotMapChoice)->Unit={},
+ trashedMap:RobotMapChoice?=null,onRestoreMap:()->Unit={}) {
  var confirm by remember {mutableStateOf(false)}
  var deleting by remember {mutableStateOf<DisinfectionTask?>(null)}
- val title=when(action) {MenuAction.MAPS->"Select map";MenuAction.ROUTINES->"Routines";else->"Go to charger"}
+ var renamingMap by remember {mutableStateOf<RobotMapChoice?>(null)}
+ var mapName by remember {mutableStateOf("")}
+ var deletingMap by remember {mutableStateOf<RobotMapChoice?>(null)}
+ val title=when(action) {MenuAction.MAPS->"Manage maps";MenuAction.ROUTINES->"Routines";else->"Go to charger"}
  Column(Modifier.fillMaxSize().background(ToolsColors.Background).padding(horizontal=40.dp,vertical=12.dp)) {
   SettingsHeading(title,"Back to robot",onDone)
   Spacer(Modifier.height(24.dp))
@@ -152,6 +195,10 @@ internal object RobotShortcuts {
    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
     Text(if(action==MenuAction.MAPS) "Saved on this robot" else "Choose a saved routine",color=ToolsColors.Muted,fontSize=18.sp,modifier=Modifier.weight(1f))
     TextButton(onClick=onRefresh,enabled=!loading && !busy){Text("Refresh",color=ToolsColors.Accent,fontSize=17.sp)}
+   }
+   if(action==MenuAction.MAPS && trashedMap!=null) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+    Text("Deleted ${trashedMap.name}",color=ToolsColors.Muted,fontSize=17.sp,modifier=Modifier.weight(1f))
+    TextButton(onClick=onRestoreMap,enabled=!busy && !loading){Text("Undo delete",color=ToolsColors.Accent,fontSize=18.sp)}
    }
    notice?.let {Text(it,color=ToolsColors.Amber,fontSize=17.sp,modifier=Modifier.padding(vertical=8.dp))}
    if(loading) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=ToolsColors.Accent)}
@@ -168,7 +215,15 @@ internal object RobotShortcuts {
       if(action==MenuAction.ROUTINES) TextButton(onClick={deleting=routines?.items?.firstOrNull {it.id==id}},enabled=!busy && !loading) {
        Text("Delete",color=ToolsColors.Amber,fontSize=18.sp)
       }
-      if(action==MenuAction.MAPS && id==maps?.current) Text("In use",color=ToolsColors.Green,fontSize=16.sp)
+      if(action==MenuAction.MAPS) {
+       if(id==maps?.current) Text("In use",color=ToolsColors.Green,fontSize=16.sp)
+       TextButton(onClick={renamingMap=RobotMapChoice(id,name);mapName=name},enabled=!busy && !loading) {
+        Text("Rename",color=ToolsColors.Accent,fontSize=18.sp)
+       }
+       TextButton(onClick={deletingMap=RobotMapChoice(id,name)},enabled=!busy && !loading && maps?.current!=null && id!=maps.current) {
+        Text("Delete",color=if(id==maps?.current) ToolsColors.Muted else ToolsColors.Amber,fontSize=18.sp)
+       }
+      }
      }
      HorizontalDivider(color=ToolsColors.Line)
     }
@@ -178,6 +233,20 @@ internal object RobotShortcuts {
     Text(if(busy) "Please wait…" else if(action==MenuAction.MAPS) "Use map" else "Start routine",fontSize=18.sp)
    }
   }
+ }
+ renamingMap?.let {map->
+  AlertDialog(onDismissRequest={renamingMap=null},title={Text("Rename map")},
+   text={OutlinedTextField(value=mapName,onValueChange={mapName=it},singleLine=true,label={Text("Map name")},
+    supportingText={Text("1–32 characters")},isError=mapName.trim().isEmpty() || mapName.trim().length>32)},
+   confirmButton={TextButton(onClick={renamingMap=null;onRenameMap(map.id,mapName.trim())},
+    enabled=!busy && mapName.trim().isNotEmpty() && mapName.trim().length<=32){Text("Save")}},
+   dismissButton={TextButton(onClick={renamingMap=null}){Text("Cancel")}})
+ }
+ deletingMap?.let {map->
+  AlertDialog(onDismissRequest={deletingMap=null},title={Text("Delete ${map.name}?")},
+   text={Text("Move this saved map to the robot’s bin? You can undo the deletion here. The map in use cannot be deleted.")},
+   confirmButton={TextButton(onClick={deletingMap=null;onDeleteMap(map)},enabled=!busy && map.id!=maps?.current){Text("Delete")}},
+   dismissButton={TextButton(onClick={deletingMap=null}){Text("Cancel")}})
  }
  deleting?.let {routine->
   AlertDialog(onDismissRequest={deleting=null},title={Text("Delete ${routine.name}?")},

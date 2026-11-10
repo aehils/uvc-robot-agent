@@ -11,6 +11,17 @@ class LocalActionsTest {
   assertFalse(s.agent.faults(s.now).contains(Fault.MAP_CHANGING))
   assertTrue(s.lamp(id="after-map").accepted)
  }
+ @Test fun mapMetadataChangePreservesRoutinePoints() {
+  val s=idle();val points=listOf(TaskPoint("Bed 1",1.0,2.0))
+  s.agent.task.setPoints(points,"charging_pile",true)
+  assertTrue(s.agent.beginLocalMapChange(s.now).isEmpty())
+  s.agent.finishLocalMapChange(true,invalidatePoints=false)
+  assertEquals(points,s.agent.task.points)
+  assertFalse(s.agent.faults(s.now).contains(Fault.MAP_CHANGING))
+  assertTrue(s.agent.beginLocalMapChange(s.now).isEmpty())
+  s.agent.finishLocalMapChange(true)
+  assertTrue(s.agent.task.points.isEmpty())
+ }
  @Test fun mapCannotBeChangedDuringUvCountdown() {
   val s=idle();assertTrue(s.lamp().accepted)
   assertTrue(s.agent.beginLocalMapChange(s.now).isNotEmpty())
