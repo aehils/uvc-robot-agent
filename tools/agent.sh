@@ -7,7 +7,7 @@
 #   agent watch              that line every second (Ctrl-C to stop)
 #   agent state              the full state JSON
 #   agent sensor on|off      switch the person sensor without a run
-#   agent unlock | lock      allow / forbid lamps until the next reboot
+#   agent unlock | lock      retired: the UV development lock has been removed
 #   agent charge-unlock | charge-lock   allow / forbid idle auto-charge (MOVES THE ROBOT) until the next reboot
 #   agent settings <low%> [point]       POST /v1/settings: low-battery level (floor 20) and the pile's point name
 #   agent tasks-unlock | tasks-lock     allow / forbid routines (Phase 2, DRIVE THE ROBOT) until the next reboot
@@ -92,7 +92,7 @@ lease_loop() {  # renew every second while the run lasts; returns when lamp is o
 }
 
 cmd=${1:-}; shift || true
-case "$cmd" in install|start|check|watch|state|sensor|unlock|lock|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
+case "$cmd" in install|start|check|watch|state|sensor|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
 case "$cmd" in
   install)
     [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
@@ -116,8 +116,8 @@ case "$cmd" in
   watch) fwd; while :; do line; sleep 1; done ;;
   state) fwd; get /v1/state | python3 -I -m json.tool ;;
   sensor) fwd; log "sensor ${1:-on}: $(post /v1/sensor "{\"on\":$([ "${1:-on}" = on ] && echo true || echo false)}")" ;;
-  unlock) A run-as $PKG touch files/lamps_unlocked && log "lamps UNLOCKED until the next reboot" ;;
-  lock) A run-as $PKG rm -f files/lamps_unlocked; log "lamps locked" ;;
+  unlock) log "UV development lock removed: no unlock is required, including after reboot" ;;
+  lock) die "UV development lock removed; this command no longer disables lamps. Use agent stop to stop activity" ;;
   charge-unlock)
     [ "${AGENT_NO_ADB:-0}" = 1 ] && die "fake agent: restart it with AGENT_CHARGE_UNLOCKED=1"
     read -r -p "Auto-charge DRIVES the robot by itself when idle and low. Allow it until the next reboot? [y/N] " a

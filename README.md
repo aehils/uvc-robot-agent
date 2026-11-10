@@ -13,7 +13,7 @@ Our app for the Reeman UVC robot's head unit. It owns the serial line to the rob
 
 ## Safety defaults
 
-- **Lamps are locked** until `agent unlock` (a file in the app's folder). A reboot locks them again.
+- **UV has no development unlock gate.** It is available after installation and reboot without `agent unlock`. Starting UV still requires the normal countdown and operating interlocks. The retired `agent lock` command fails explicitly; use `agent stop` to stop activity.
 - **No autostart.** Installing changes nothing until the agent is started by hand; a reboot gives the port back to Reeman's app. Autostart is stage 2 (spec section 9).
 - Only commands on the allowlist in `Commands.kt` can be sent. `208 2 3 4` can't be added: a check refuses it at start-up and at send time.
 - OFF on every start, OFF repeated three times, OFF also over the navigation computer's web API, OFF from the crash handler and from the guardian process.

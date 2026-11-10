@@ -202,7 +202,6 @@ internal fun faultText(name:String)=Fault.entries.firstOrNull {it.name==name}?.t
   }
   ToolCard(Modifier.fillMaxWidth()) {
    ToolLabel("CONFIGURATION")
-   ToolValue("UV enablement",st?.let {if(it.lampsUnlocked) "Enabled until reboot" else "Disabled for testing"} ?: "Unavailable")
    ToolValue("Auto-charge",st?.let {(if(it.chargeUnlocked) "Unlocked" else "Locked")+" · threshold ${it.lowBattery ?: "—"}%"} ?: "Unavailable")
    ToolValue("Routines",st?.let {(if(it.tasksUnlocked) "Unlocked" else "Locked")+if(it.phoneAwayCarriesOn) " · continue without phone" else " · stop if phone disconnects"} ?: "Unavailable")
   }
@@ -300,8 +299,8 @@ internal fun faultText(name:String)=Fault.entries.firstOrNull {it.name==name}?.t
    }
    HorizontalDivider(Modifier.padding(vertical=8.dp),color=ToolsColors.Line)
    Row(verticalAlignment=Alignment.CenterVertically) {
-    Column(Modifier.weight(1f)) {Text("UV lamps",color=Color.White,fontSize=20.sp);Text(if(st?.lampsUnlocked==true) "10-second test · 15-second warning" else "Disabled · enable from laptop",color=ToolsColors.Muted,fontSize=16.sp)}
-    OutlinedButton(onClick={confirmUv=true},enabled=st?.lampsUnlocked==true && !uvRequested,modifier=Modifier.heightIn(min=48.dp)){Text(if(uvRequested) "Requesting…" else "Test UV",color=if(st?.lampsUnlocked==true) ToolsColors.Amber else ToolsColors.Muted,fontSize=17.sp)}
+    Column(Modifier.weight(1f)) {Text("UV lamps",color=Color.White,fontSize=20.sp);Text("10-second test · 15-second warning",color=ToolsColors.Muted,fontSize=16.sp)}
+    OutlinedButton(onClick={confirmUv=true},enabled=st!=null && !uvRequested,modifier=Modifier.heightIn(min=48.dp)){Text(if(uvRequested) "Requesting…" else "Test UV",color=if(st!=null) ToolsColors.Amber else ToolsColors.Muted,fontSize=17.sp)}
    }
   }
  }

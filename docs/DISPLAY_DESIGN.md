@@ -38,3 +38,7 @@ The everyday face has a brief blink approximately every 6.2 seconds and a subtle
 ## Current operator and service structure (latest)
 
 Robot settings presents Status and Connections. Diagnostics, hardware tests and the activity log are secondary Service tools. Wi-Fi setup opens without a local PIN; see [deferred decisions](DEFERRED_DECISIONS.md). Connection progress uses a summary and compact component statuses; network/IP details are disclosed on request. The low-battery header retains its amber outline/text and uses a red fill. E-stop uses only the pressed-state hexagon and text in the shared header.
+
+## UV enablement — current behavior
+
+The development-only UV unlock gate has been removed by explicit user request. UV commands do not require a laptop unlock after install or reboot. The old lamp-unlock file is not consulted, and boot handling no longer clears a lamp enablement flag. Existing countdowns, E-stop, motion, sensor, telemetry and activity checks remain. Charge and routine development gates are separate and unchanged.

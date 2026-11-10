@@ -24,9 +24,9 @@ class RateMeter(private val windowMs: Long = 5_000) {
 class Agent(
     val t: Tuning = Tuning(),
     private val wire: Wire,
-    /** Lamps stay locked unless the robot carries the unlock file (see the app). */
-    var lampsUnlocked: Boolean = false,
-    /** R14: the charge trip moves the robot, so it has its own lock file, like the lamps. */
+    /** Legacy simulation/JSON compatibility flag; the Android app always enables UV commands. */
+    val lampsUnlocked: Boolean = true,
+    /** R14: the charge trip moves the robot, so it has its own development lock file. */
     var chargeUnlocked: Boolean = false,
     private val settingsStore: SettingsStore = MemorySettingsStore(),
     /** Phase 2: routines drive the robot, so they have their own lock file (`files/tasks_unlocked`). */

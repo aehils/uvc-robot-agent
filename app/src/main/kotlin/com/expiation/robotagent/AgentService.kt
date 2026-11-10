@@ -115,7 +115,7 @@ class AgentService : Service() {
             override fun send(cmd: Out) { link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }
             override fun stopped() = link.stopped()
         }
-        agent = Agent(Tuning(), wire = wire, lampsUnlocked = Unlock.isUnlocked(this),
+        agent = Agent(Tuning(), wire = wire, lampsUnlocked = true,
             chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")),
             tasksUnlocked = TasksUnlock.isUnlocked(this), taskStore = FileTaskStore(File(filesDir, "tasks")))
         pin = PinGate(agent.t, FilePinStore(File(filesDir, "setup_pin"))) { SystemClock.elapsedRealtime() }
@@ -165,7 +165,6 @@ class AgentService : Service() {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             try {
-                agent.lampsUnlocked = Unlock.isUnlocked(this@AgentService)
                 agent.chargeUnlocked = ChargeUnlock.isUnlocked(this@AgentService)
                 agent.tasksUnlocked = TasksUnlock.isUnlocked(this@AgentService)
                 agent.tick(now)
@@ -369,18 +368,7 @@ object RosHttp {
 }
 
 /**
- * Lamps are locked unless a file exists in the app's files folder. It's deleted on every
- * boot, so an unlock never survives a restart. To unlock for a test (debug build):
- *   adb -s <serial> shell run-as com.expiation.robotagent touch files/lamps_unlocked
- */
-object Unlock {
-    fun file(c: Context) = File(c.filesDir, "lamps_unlocked")
-    fun isUnlocked(c: Context) = file(c).exists()
-    fun clear(c: Context) { file(c).delete() }
-}
-
-/**
- * R14: the charge trip moves the robot, so it has its own lock, the same pattern as the lamps:
+ * R14: the charge trip moves the robot, so it has its own lock, the using a separate development gate:
  * locked unless the file exists, and every boot deletes it.
  *   adb -s <serial> shell run-as com.expiation.robotagent touch files/charge_unlocked
  */

@@ -7,10 +7,10 @@ package com.expiation.robotagent.core
 object Samples {
     val ready = AgentState(
         wallMs = 0, lamp = LampState.Off, lampLeftMs = null, countdownLeftMs = null, lastOffReason = null,
-        controller = "phone", lampsUnlocked = false, sensorMode = SensorTracker.Mode.OFF, sensorMask = 0,
+        controller = "phone", lampsUnlocked = true, sensorMode = SensorTracker.Mode.OFF, sensorMask = 0,
         person = false, lastMovementAgoMs = null, bitAgoMs = emptyMap(), battery = 87, charging = true,
         estop = false, moving = false, serialOk = true, framesGood = 1000, framesBad = 0, junkBytes = 0,
-        rosHostname = "wbot11u-251022-003-007", faults = listOf(Fault.LOCKED.name), rates = emptyMap(),
+        rosHostname = "wbot11u-251022-003-007", faults = emptyList(), rates = emptyMap(),
     )
 
     val all: List<Pair<Page, AgentState>> = listOf(

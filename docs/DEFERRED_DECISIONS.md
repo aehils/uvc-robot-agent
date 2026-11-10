@@ -39,3 +39,7 @@ Related implementation: the robot agent's `WifiScreen.kt`. Gallery IDs R27–R30
 ## Other unresolved work
 
 The original resolution plan supplied with the review remains the source for reliability work, shared-control coordination, hardware evidence and other proposed improvements. Those proposals are not automatically classified as user-approved future features. Add a review entry here when a specific product decision is deliberately postponed.
+
+## Resolved: UV development enablement
+
+The user explicitly requested removal of the development-only UV unlock gate. Startup, periodic processing and reboot handling no longer consult or clear a lamp-unlock file. This is a decided change, not a deferred proposal. Do not restore a laptop unlock requirement without a new product decision. Other operating checks remain.
