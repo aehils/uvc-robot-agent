@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.TextButton
 import com.expiation.robotagent.core.Fault
 import androidx.compose.material3.Button
@@ -217,8 +219,12 @@ private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit
     val ink = if (integrated && sign.page != Page.UV_ON) SignColors.Black else SignColors.White
     val background = if (integrated || sign.title == "PHONE CONNECTION LOST") screenColor(sign) else SignColors.Ink
     Row(Modifier.fillMaxWidth().height(u(72)).background(background).padding(horizontal = u(32)), verticalAlignment = Alignment.CenterVertically) {
-        Text("UVC ROBOT", color = if (integrated) ink else SignColors.CalmGreen, fontSize = t(22),
-            fontWeight = FontWeight.Bold, letterSpacing = t(3), modifier = Modifier.weight(1f))
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
+            Icon(painterResource(R.drawable.expiation_logo_white), contentDescription = "Expiation",
+                tint = ink, modifier = Modifier.width(u(56)).height(u(48)))
+            Spacer(Modifier.width(u(12)))
+            Text("Robot", color = ink, fontSize = t(22), fontWeight = FontWeight.Bold)
+        }
         EStopIndicator(state, if (integrated) { if (sign.page == Page.UV_ON) SignColors.CautionYellow else Color(0xFF640014) } else Color(0xFFFF8196), emphasized = integrated && sign.page == Page.UV_ON)
         Spacer(Modifier.width(u(20)))
         BatteryIndicator(state, if (integrated) ink else null)
