@@ -89,8 +89,8 @@ data class Tuning(
     val atPileMetres: Double = 0.3,
 
     // Wi-Fi setup (R15)
-    /** For Android to join the head unit (including a person answering Android's "save network?" dialog). GUESS */
-    val wifiHeadTimeoutMs: Long = 90_000L,
+    /** Backstop for the display step: the screen gives up at 40 s (HEAD_STEP_MS) and reports first. GUESS */
+    val wifiHeadTimeoutMs: Long = 50_000L,
     /** For `wifi:connect success|fail` after `wifi[..]`. GUESS */
     val wifiNavTimeoutMs: Long = 45_000L,
     /** For `ip:<ssid>:<address>` after the navigation computer joined. GUESS */

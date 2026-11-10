@@ -119,7 +119,7 @@ class WifiHead(context: Context) {
         return when {
             name == null && ip != null && !canReadNames() ->
                 WifiSetup.Head(true, "On a network, but its name is hidden without the location permission", ssid = null, ip = ip)
-            else -> WifiSetup.Head(false, "Didn't join within ${timeoutMs / 1000} s. Check the password")
+            else -> WifiSetup.Head(false, "Couldn't connect. Check the password and try again.")
         }
     }
 }

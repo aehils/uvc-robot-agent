@@ -13,6 +13,12 @@ class WifiPromptTest {
   assertEquals(true,awaitWifiPrompt(retry,100))
   assertFalse(missing.isCompleted)
  }
+ /** 2026-11-10 on site: start() says null for "started", and that null was read as "no answer". */
+ @Test fun aStartedSetupIsNotMistakenForNoAnswer() {
+  assertNull(wifiStartProblem(WifiStart(null)))
+  assertEquals("Not while a UV run is going",wifiStartProblem(WifiStart("Not while a UV run is going")))
+  assertNotNull(wifiStartProblem(null))
+ }
  @Test fun cancellationIsNotTreatedAsASuccessfulSave() = runBlocking {
   assertEquals(false,awaitWifiPrompt(CompletableDeferred<Boolean>().apply {complete(false)},100))
  }

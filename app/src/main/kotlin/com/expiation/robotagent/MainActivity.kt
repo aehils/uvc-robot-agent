@@ -59,6 +59,11 @@ private fun Root(preview: MutableState<String?>, onExit: () -> Unit) {
     fun openSettings(connections:Boolean=false) {
         shortcut=null;wifi=false;returnToConnections=connections;settingsRevision++;engineering=true
     }
+    // The brand group in the header: from any tools screen straight back to the home page.
+    fun goHome() {
+        if(wifi) AgentHub.wifiReset()
+        shortcut=null;wifi=false;engineering=false;returnToConnections=false
+    }
     val p = preview.value
     val publicWarning = com.expiation.robotagent.core.Signage.interruptsNavigation(st)
     // A real warning must remain visible even during setup or a sample preview.
@@ -79,13 +84,13 @@ private fun Root(preview: MutableState<String?>, onExit: () -> Unit) {
     }) {
     when {
         publicWarning -> Signboard(st, onExit = onExit)
-        shortcut!=null -> RobotToolsShell(st,onEngineering={openSettings()},onExit=onExit) {
+        shortcut!=null -> RobotToolsShell(st,onEngineering={openSettings()},onExit=onExit,onHome=::goHome) {
             QuickActionScreen(shortcut!!,onDone={shortcut=null})
         }
-        wifi -> RobotToolsShell(st, onEngineering = {openSettings()}, onExit = onExit) {
+        wifi -> RobotToolsShell(st, onEngineering = {openSettings()}, onExit = onExit, onHome = ::goHome) {
             WifiSetupScreen(onDone = { wifi = false; engineering = true })
         }
-        engineering -> RobotToolsShell(st, onEngineering = {openSettings()}, onExit = onExit) {
+        engineering -> RobotToolsShell(st, onEngineering = {openSettings()}, onExit = onExit, onHome = ::goHome) {
             key(settingsRevision) { Screen(onDone = { engineering = false }, onPreview = { preview.value = "cycle"; engineering = false },
                 onWifi = { returnToConnections = true; wifi = true; engineering = false }, initialPage = if(returnToConnections) ToolsPage.CONNECTIONS else ToolsPage.OVERVIEW) }
         }
@@ -101,9 +106,9 @@ private fun Root(preview: MutableState<String?>, onExit: () -> Unit) {
 }
 
 @Composable
-private fun RobotToolsShell(state: AgentState?, onEngineering: () -> Unit, onExit: () -> Unit, content: @Composable () -> Unit) {
+private fun RobotToolsShell(state: AgentState?, onEngineering: () -> Unit, onExit: () -> Unit, onHome: () -> Unit, content: @Composable () -> Unit) {
     Column(Modifier.fillMaxSize().background(SignColors.Ink)) {
-        RobotStatusHeader(state, onEngineering, onExit)
+        CompositionLocalProvider(LocalGoHome provides onHome) { RobotStatusHeader(state, onEngineering, onExit) }
         Box(Modifier.weight(1f)) { RobotToolsViewport {content()} }
     }
 }

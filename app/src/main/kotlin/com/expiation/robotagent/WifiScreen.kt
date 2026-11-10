@@ -18,6 +18,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import android.os.SystemClock
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -37,8 +38,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 
+/** The whole display step, Android's prompt included: past this it reports, never just spins. */
+internal const val HEAD_STEP_MS=40_000L
+
 /** Android's network-saving activity may never return on some head units. */
-internal suspend fun awaitWifiPrompt(result:CompletableDeferred<Boolean>,timeoutMs:Long=45_000):Boolean? =
+internal suspend fun awaitWifiPrompt(result:CompletableDeferred<Boolean>,timeoutMs:Long=HEAD_STEP_MS):Boolean? =
  withTimeoutOrNull(timeoutMs) {result.await()}
 
 @Composable
@@ -46,6 +50,9 @@ fun WifiSetupScreen(onDone:()->Unit) {
  // Leaving after navigation has started does not cancel or claim to undo the connection attempt.
  fun leave() {AgentHub.wifiReset();onDone()}
  BackHandler {leave()}
+ // A finished report is from an earlier attempt: opening the screen starts from the live picture,
+ // not an old "Connection incomplete" (menu shortcuts leave without passing through leave()).
+ LaunchedEffect(Unit) {if(AgentHub.wifi.value is WifiSetup.State.Done) AgentHub.wifiReset()}
  WifiFrame(onBack={leave()}) {WifiPick()}
 }
 
@@ -83,6 +90,8 @@ private fun WifiPick() {
     }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> canRead = ok; rescan() }
     LaunchedEffect(Unit) { rescan() }
+    // Leaving mid-attempt (Back, Home, a warning taking the screen) ends it now, not after the agent's timeout.
+    DisposableEffect(Unit) { onDispose { if(submitting) AgentHub.wifiHeadDone(WifiSetup.Head(false,"Wi-Fi setup was interrupted. Try again.")) } }
     val busy = st is WifiSetup.State.HeadJoining || st is WifiSetup.State.NavJoining || st is WifiSetup.State.Checking
 
     fun join() {
@@ -100,26 +109,28 @@ private fun WifiPick() {
             error = withContext(Dispatchers.IO) { AgentHub.wifiBegin(name, pw) }
             if (error != null) return@launch
             began=true
+            val deadline=SystemClock.elapsedRealtime()+HEAD_STEP_MS
+            fun left()=(deadline-SystemClock.elapsedRealtime()).coerceAtLeast(0)
             val (cur, ip) = head.current()
             val r = when {
                 !head.wifiOn -> WifiSetup.Head(false, "Wi-Fi is off on the head unit")
-                cur == name && ip != null -> WifiSetup.Head(true, "Already on this network", name, ip)
+                cur == name && ip != null -> WifiSetup.Head(true, "Already connected", name, ip)
                 else -> {
                     val id = withContext(Dispatchers.IO) { head.addLegacy(name, pw) }
-                    if (id != -1) withContext(Dispatchers.IO) { head.waitFor(name, id) }
+                    if (id != -1) withContext(Dispatchers.IO) { head.waitFor(name, id, left()) }
                     else {
                         val i = head.askIntent(name, pw)
-                        if (!head.canAsk(i)) WifiSetup.Head(false, "Android on this head unit won't add networks for the agent")
+                        if (!head.canAsk(i)) WifiSetup.Head(false, "Android on this robot won't let the app add networks.")
                         else {
                             val d = CompletableDeferred<Boolean>().also { ask = it }
                             askLauncher.launch(i)
-                            val accepted=awaitWifiPrompt(d)
+                            val accepted=awaitWifiPrompt(d,left())
                             val current=head.connection()
                             when {
                                 current.connected && current.ssid==name -> WifiSetup.Head(true,"Connected",name,current.ip)
-                                accepted==true -> withContext(Dispatchers.IO) { head.waitFor(name, null) }
-                                accepted==null -> WifiSetup.Head(false,"Android's Wi-Fi prompt did not finish. Close the Android prompt, then retry and accept Save or Connect.")
-                                else -> WifiSetup.Head(false,"Android did not save the network. Retry and accept Save or Connect in the Android prompt.")
+                                accepted==true -> withContext(Dispatchers.IO) { head.waitFor(name, null, left()) }
+                                accepted==null -> WifiSetup.Head(false,"Android didn't finish adding the network. Try again.")
+                                else -> WifiSetup.Head(false,"The network wasn't saved. Try again and tap Save.")
                             }
                         }
                     }
@@ -157,11 +168,13 @@ private fun WifiPick() {
     OutlinedButton(onClick=onPermission,modifier=Modifier.heightIn(min=48.dp)){Text("Allow network listing",color=ToolsColors.Accent)}
    } else if(scanning) Text("Looking for networks…",color=ToolsColors.Muted,fontSize=17.sp,modifier=Modifier.padding(vertical=20.dp))
    else if(networks.isEmpty()) Text("No networks found. Refresh or enter a network name.",color=ToolsColors.Muted,fontSize=17.sp,lineHeight=25.sp,modifier=Modifier.padding(vertical=20.dp))
+   val live=LocalWifiConnection.current
    LazyColumn(Modifier.weight(1f)) {
     items(networks.distinct()) {name->
      Row(Modifier.fillMaxWidth().heightIn(min=62.dp).selectable(selected=name==ssid,role=Role.RadioButton,onClick={onSsid(name)}),verticalAlignment=Alignment.CenterVertically) {
       RadioButton(selected=name==ssid,onClick=null,colors=RadioButtonDefaults.colors(selectedColor=ToolsColors.Accent,unselectedColor=ToolsColors.Muted))
       Text(name,color=Color.White,fontSize=18.sp,modifier=Modifier.weight(1f).padding(start=12.dp))
+      if(live.connected && live.ssid==name) Text("Connected",color=ToolsColors.Green,fontSize=15.sp)
      }
     }
    }
@@ -185,7 +198,7 @@ private fun WifiPick() {
 
 internal data class WifiOutcome(val title:String,val detail:String,val good:Boolean=false,val warning:Boolean=false)
 internal fun wifiOutcome(st:WifiSetup.State):WifiOutcome=when(st) {
- is WifiSetup.State.HeadJoining->WifiOutcome("Connecting display","Accept Save or Connect in Android’s Wi-Fi prompt. Navigation will follow after the display connects.")
+ is WifiSetup.State.HeadJoining->WifiOutcome("Connecting display","If Android asks to save the network, tap Save.")
  is WifiSetup.State.NavJoining->WifiOutcome("Connecting navigation","The display is connected. Joining the navigation computer next.")
  is WifiSetup.State.Checking->WifiOutcome("Checking the connection","Verifying that both computers are on the same network.")
  is WifiSetup.State.Done->when {
