@@ -31,7 +31,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
             <!-- Stage 2 (spec section 9, decided 2026-11-10 for delivery): the robot's home screen.
-                 It only becomes home once `agent home-on` disables Reeman's apps and sets it. -->
+                 It only becomes home once `agent home-on` sets it and disables Reeman disinfection; ROS Aging stays available. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.HOME" />

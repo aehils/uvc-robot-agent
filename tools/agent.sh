@@ -250,11 +250,13 @@ print(json.dumps({"task":task,"points":[{"name":p} for p in pts],"pile":"chargin
     log "restored: ttyS5 held by $(holder | tr '\n' ' ')"
     ;;
   home-on)
-    # Stage 2 (spec section 9): starts on boot and is the home screen; Reeman's apps off. Undo: agent home-off.
+    # Stage 2 (spec section 9): starts on boot and is the home screen; Reeman disinfection off, ROS Aging available. Undo: agent home-off.
     A run-as $PKG touch files/autostart
-    A pm disable-user --user 0 com.reeman.robot.disinfection >/dev/null 2>&1; A pm disable-user --user 0 com.reeman.aging.ros3 >/dev/null 2>&1
+    A pm disable-user --user 0 com.reeman.robot.disinfection >/dev/null 2>&1
+    # Keep ROS Aging accessible for shutdown; it has no boot receiver.
+    A pm enable --user 0 com.reeman.aging.ros3 >/dev/null 2>&1
     A cmd package set-home-activity $PKG/.MainActivity >/dev/null 2>&1 || log "set-home-activity not accepted: pick Robot Agent if Android asks for a home app"
-    log "home ON: autostart, Reeman's apps disabled ($(A pm list packages -d | grep -c reeman) of 2), home $(A cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
+    log "home ON: autostart, Reeman disinfection disabled; ROS Aging available, home $(A cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
     ;;
   home-off)
     A run-as $PKG rm -f files/autostart
