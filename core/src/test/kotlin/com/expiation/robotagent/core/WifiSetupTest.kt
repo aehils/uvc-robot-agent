@@ -130,6 +130,29 @@ class WifiSetupTest {
         assertEquals("Wi-Fi setup is already running", s.wifi().start(ssid, pwd, s.now))
     }
 
+    @Test fun hotspotNamesGiveActionableValidationBeforeJoining() {
+        assertTrue(WifiJoin.problem("Æhils",pwd)!!.contains("RobotSetup"))
+        assertTrue(WifiJoin.problem("Evan’s iPhone",pwd)!!.contains("RobotSetup"))
+        assertNull(WifiJoin.problem("Evan's iPhone",pwd))
+        assertNull(WifiJoin.problem("RobotSetup",pwd))
+        val s=Sim().started()
+        assertNotNull(s.wifi().start("Æhils",pwd,s.now))
+        assertEquals(WifiSetup.State.Idle,s.wifi().state)
+        assertTrue(s.sent.none {it.second is WifiJoin})
+    }
+
+    @Test fun siteGuestNetworkUsesActualPrefixInsteadOfAssuming24() {
+        val s=Sim().started().joining()
+        s.wifi().headDone(joinedHead.copy(ip="192.168.49.188",prefixLength=22),s.now)
+        s.feed("wifi:connect success")
+        s.feed("ip:$ssid:192.168.48.26")
+        assertEquals(true,s.report().sameNetwork)
+        assertNull(s.report().note)
+        assertEquals(true,WifiSetup.sameSubnet("192.168.49.188","192.168.48.26",22))
+        assertEquals(false,WifiSetup.sameSubnet("192.168.49.188","192.168.52.26",22))
+        assertNull(WifiSetup.sameSubnet("192.168.49.188","192.168.48.26",null))
+    }
+
     @Test fun ipRepliesParse() {
         assertEquals("WardNet" to "192.168.0.115", WifiSetup.parseIp("ip:WardNet:192.168.0.115"))
         assertEquals("a:b" to "10.0.0.2", WifiSetup.parseIp("ip:a:b:10.0.0.2"))
