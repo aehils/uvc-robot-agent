@@ -1,0 +1,166 @@
+package com.expiation.robotagent
+
+import android.os.SystemClock
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.expiation.robotagent.core.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.UUID
+
+internal data class RobotMapChoice(val id:String,val name:String)
+internal data class MapChoices(val items:List<RobotMapChoice>,val current:String?)
+internal data class RoutineChoices(val items:List<DisinfectionTask>)
+
+/** Small one-shot requests; never decode or cache map bitmaps or poll the navigation API. */
+internal object RobotShortcuts {
+ private fun agent():AgentService=AgentHub.service ?: error("The robot agent is not running.")
+ private fun address():String=agent().call {it.rosIp} ?: error("Waiting for the navigation connection. Try again shortly.")
+ private fun request(ip:String,path:String,body:String?=null):String {
+  val c=URL("http://$ip$path").openConnection() as HttpURLConnection
+  c.connectTimeout=1500;c.readTimeout=2500
+  try {
+   if(body!=null) {c.requestMethod="POST";c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.outputStream.use {it.write(body.toByteArray())}}
+   check(c.responseCode in 200..299) {"The navigation computer did not accept the request (${c.responseCode})."}
+   val text=c.inputStream.use {input->
+    val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
+    while(true) {val count=input.read(buffer);if(count<0) break;check(out.size()+count<=8*1024*1024) {"The map list is too large to display here. Use the phone."};out.write(buffer,0,count)}
+    out.toString("UTF-8")
+   }
+   val objectValue=Json.parseOrNull(text) as? Map<*,*>
+   check(objectValue?.containsKey("error_code")!=true && objectValue?.containsKey("error")!=true) {"The robot refused the request. ${objectValue?.get("error") ?: ""}"}
+   return text
+  } catch(e:java.io.IOException) {
+   throw IllegalStateException("Could not reach the navigation computer. Check the connection and try again.",e)
+  } finally {c.disconnect()}
+ }
+ private fun obj(text:String):Map<*,*> =Json.parseOrNull(text) as? Map<*,*> ?: error("Unexpected reply from the navigation computer.")
+ fun maps():MapChoices {
+  val ip=address();val current=obj(request(ip,"/reeman/current_map"))["name"] as? String
+  val raw=obj(request(ip,"/reeman/history_map"))["maps"] as? List<*> ?: emptyList<Any>()
+  val choices=raw.mapNotNull {value->val m=value as? Map<*,*> ?: return@mapNotNull null
+   val id=m["name"] as? String ?: return@mapNotNull null
+   val alias=(m["alias"] as? String)?.takeIf {it.isNotBlank()} ?: ((m["map"] as? Map<*,*>)?.get("alias") as? String)?.takeIf {it.isNotBlank()}
+   RobotMapChoice(id,alias ?: id)}.distinctBy {it.id}
+  return MapChoices(choices,current)
+ }
+ fun useMap(id:String) {
+  val service=agent();val ip=address()
+  val errors=service.call {it.beginLocalMapChange(SystemClock.elapsedRealtime())} ?: error("The robot is not responding.")
+  check(errors.isEmpty()) {errors.joinToString("\n")}
+  var confirmed=false
+  try {
+   request(ip,"/cmd/apply_map",Json.obj("name" to id))
+   val current=obj(request(ip,"/reeman/current_map"))["name"] as? String
+   check(current==id) {"The map change has not been confirmed. Refresh before continuing."}
+   confirmed=true
+  } finally {service.call {it.finishLocalMapChange(confirmed)}}
+ }
+ fun routines():RoutineChoices=RoutineChoices(agent().call {it.task.routines.toList()} ?: error("The robot is not responding."))
+ fun startRoutine(id:String):List<String> {
+  val service=agent();val ip=address();val raw=obj(request(ip,"/reeman/position"))["waypoints"] as? List<*> ?: emptyList<Any>()
+  var pile:String?=null
+  val points=raw.mapNotNull {value->val point=value as? Map<*,*> ?: return@mapNotNull null;val name=point["name"] as? String ?: return@mapNotNull null
+   if(name=="charging_pile" || (point["type"] as? String).orEmpty().contains("charg",ignoreCase=true)) pile=name
+   val pose=point["pose"] as? Map<*,*>
+   TaskPoint(name,(pose?.get("x") as? Number)?.toDouble(),(pose?.get("y") as? Number)?.toDouble())}
+  return service.call {it.startLocalRoutine(id,points,pile,UUID.randomUUID().toString(),SystemClock.elapsedRealtime()).reasons} ?: listOf("The robot is not responding.")
+ }
+ fun charge():List<String> = agent().call {it.requestLocalCharge(SystemClock.elapsedRealtime())} ?: listOf("The robot is not responding.")
+}
+
+@Composable internal fun QuickActionScreen(action:MenuAction,onDone:()->Unit) {
+ val scope=rememberCoroutineScope()
+ var maps by remember {mutableStateOf<MapChoices?>(null)}
+ var routines by remember {mutableStateOf<RoutineChoices?>(null)}
+ var selected by remember {mutableStateOf<String?>(null)}
+ var loading by remember {mutableStateOf(true)}
+ var busy by remember {mutableStateOf(false)}
+ var notice by remember {mutableStateOf<String?>(null)}
+ fun load() {scope.launch {
+  loading=true;notice=null
+  try {withContext(Dispatchers.IO) {
+   when(action) {MenuAction.MAPS->RobotShortcuts.maps();MenuAction.ROUTINES->RobotShortcuts.routines();else->RobotShortcuts.charge()}
+  }.let {value->when(value) {
+   is MapChoices->{maps=value;selected=value.current}
+   is RoutineChoices->{routines=value;selected=value.items.firstOrNull()?.id}
+   is List<*>->{if(value.isEmpty()) onDone() else notice=value.joinToString("\n")}
+   else->Unit
+  }} } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+  catch(e:Exception) {maps=null;routines=null;selected=null;notice=e.message ?: "Could not connect to the robot. Try again."}
+  finally {loading=false}
+ }}
+ LaunchedEffect(action) {load()}
+ if(androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current!=null) BackHandler(onBack=onDone)
+ QuickActionContent(action,maps,routines,selected,loading,busy,notice,onDone,onRefresh={load()},onSelect={selected=it},onConfirm={
+  val id=selected ?: return@QuickActionContent
+  scope.launch {
+   busy=true;notice=null
+   try {
+    val errors=withContext(Dispatchers.IO) {if(action==MenuAction.MAPS) {RobotShortcuts.useMap(id);emptyList()} else RobotShortcuts.startRoutine(id)}
+    if(errors.isEmpty()) onDone()
+    else notice=errors.joinToString("\n")
+   } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
+   catch(e:Exception) {notice=e.message ?: "The robot could not complete the request."}
+   finally {busy=false}
+  }
+ })
+}
+
+@Composable internal fun QuickActionContent(action:MenuAction,maps:MapChoices?=null,routines:RoutineChoices?=null,selected:String?=null,
+ loading:Boolean=false,busy:Boolean=false,notice:String?=null,onDone:()->Unit={},onRefresh:()->Unit={},onSelect:(String)->Unit={},onConfirm:()->Unit={}) {
+ var confirm by remember {mutableStateOf(false)}
+ val title=when(action) {MenuAction.MAPS->"Select map";MenuAction.ROUTINES->"Routines";else->"Go to charger"}
+ Column(Modifier.fillMaxSize().background(ToolsColors.Background).padding(horizontal=40.dp,vertical=12.dp)) {
+  SettingsHeading(title,"Back to robot",onDone)
+  Spacer(Modifier.height(24.dp))
+  if(action==MenuAction.CHARGER) {
+   Text(if(loading) "Requesting return to charger…" else notice ?: "Request sent",color=ToolsColors.Muted,fontSize=22.sp)
+   if(!loading) TextButton(onClick=onRefresh){Text("Try again",color=ToolsColors.Accent,fontSize=18.sp)}
+  } else {
+   val choices=if(action==MenuAction.MAPS) maps?.items?.map {it.id to it.name}.orEmpty() else routines?.items?.map {it.id to it.name}.orEmpty()
+   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+    Text(if(action==MenuAction.MAPS) "Saved on this robot" else "Choose a saved routine",color=ToolsColors.Muted,fontSize=18.sp,modifier=Modifier.weight(1f))
+    TextButton(onClick=onRefresh,enabled=!loading && !busy){Text("Refresh",color=ToolsColors.Accent,fontSize=17.sp)}
+   }
+   notice?.let {Text(it,color=ToolsColors.Amber,fontSize=17.sp,modifier=Modifier.padding(vertical=8.dp))}
+   if(loading) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=ToolsColors.Accent)}
+   else if(choices.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
+    Text(if(notice!=null) "List unavailable" else if(action==MenuAction.MAPS) "No saved maps found" else "No routines saved on this robot yet",color=Color.White,fontSize=24.sp)
+   } else LazyColumn(Modifier.weight(1f)) {
+    items(choices,key={it.first}) {(id,name)->
+     Row(Modifier.fillMaxWidth().heightIn(min=70.dp).clickable(enabled=!busy){onSelect(id)},verticalAlignment=Alignment.CenterVertically) {
+      RadioButton(selected=id==selected,onClick={onSelect(id)},enabled=!busy,colors=RadioButtonDefaults.colors(selectedColor=ToolsColors.Accent))
+      Column(Modifier.weight(1f).padding(start=12.dp)) {
+       Text(name,color=Color.White,fontSize=22.sp)
+       if(action==MenuAction.ROUTINES) routines?.items?.firstOrNull {it.id==id}?.let {Text("${it.stops.size} stops · ${it.rounds} "+if(it.rounds==1) "round" else "rounds",color=ToolsColors.Muted,fontSize=16.sp)}
+      }
+      if(action==MenuAction.MAPS && id==maps?.current) Text("In use",color=ToolsColors.Green,fontSize=16.sp)
+     }
+     HorizontalDivider(color=ToolsColors.Line)
+    }
+   }
+   Button(onClick={confirm=true},shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp),enabled=selected!=null && !loading && !busy && (action!=MenuAction.MAPS || selected!=maps?.current),
+    colors=ButtonDefaults.buttonColors(containerColor=ToolsColors.Accent,contentColor=SignColors.Ink),modifier=Modifier.align(Alignment.End).heightIn(min=52.dp)) {
+    Text(if(busy) "Please wait…" else if(action==MenuAction.MAPS) "Use map" else "Start routine",fontSize=18.sp)
+   }
+  }
+ }
+ if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(action==MenuAction.MAPS) "Use this map?" else "Start this routine?")},
+  text={Text(if(action==MenuAction.MAPS) "The robot assumes it is at this map's charging pile after switching. Check or set its position on your phone before moving." else if(routines?.items?.firstOrNull {it.id==selected}?.lampsOff==true) "This is a route test. The robot will move between the saved stops with UV off." else "The robot will move between the saved stops and run the selected UV routine. Clear the area before starting.")},
+  confirmButton={TextButton(onClick={confirm=false;onConfirm()}){Text(if(action==MenuAction.MAPS) "Use map" else "Start routine")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
+}

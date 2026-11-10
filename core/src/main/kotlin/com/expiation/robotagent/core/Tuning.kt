@@ -34,11 +34,16 @@ data class Tuning(
     val serialSilentMs: Long = 1_000L,           // pose arrives 10/s [TESTED]
     val boardSilentMs: Long = 2_000L,            // `D0 02 26 F5` about 3/s in every mode [TESTED]
     val coreStaleMs: Long = 2_000L,              // core_data 2/s [TESTED]
+    /**
+     * E3: no `nav:pose` this long and "not moving" is only the last pose not changing: lamps
+     * refused or off, no routine or charge trip. Pose comes 10/s, docked too [TESTED]. GUESS
+     */
+    val poseStaleMs: Long = 2_000L,
 
     // core_data{bumper cliff button battery charger} [CODE: SDK example]. At rest: {0 0 1 100 2} [TESTED]
     /** TESTED 2026-11-06: the third field is 1 released, 0 while the e-stop is pressed. */
     val estopReleasedValue: Int = 1,
-    val chargingValues: Set<Int> = setOf(2),     // 2 while docked and charging [TESTED]; other values UNKNOWN
+    val chargingValues: Set<Int> = setOf(2),     // 2 while docked and charging [TESTED]; 1 off the pile [TESTED 2026-11-09]; others UNKNOWN
 
     // Motion, from nav:pose. TESTED: zero pose change while docked (day-1 and day-2 captures). Thresholds still GUESS.
     // Releasing the e-stop gave one 1 s MOVING blip (2026-11-06): errs safe, left as is.
@@ -56,6 +61,12 @@ data class Tuning(
     val lowBatteryDefault: Int = 25,
     /** The phone's MAX_LOW_BATTERY. CODE */
     val lowBatteryMax: Int = 70,
+
+    // Voice (R13). The phone may set the level (POST /v1/settings), never under the floor.
+    /** Until the phone sends one. GUESS: at the unit's max it was too loud in a hallway (2026-11-09). */
+    val voiceVolumeDefault: Int = Settings.DEFAULT_VOICE_VOLUME,
+    /** Never quieter than this: a warning that can't be heard isn't one. GUESS until a listen on a ward */
+    val voiceVolumeFloor: Int = 30,
     /** The pile's point name until the phone sends one: the phone's PILE_POINT. CODE */
     val chargePointDefault: String = "charging_pile",
     /** No run and no motion this long before a trip, so a phone pausing between moves isn't driven away from. GUESS */
@@ -83,5 +94,42 @@ data class Tuning(
     /** For `ip:<ssid>:<address>` after the navigation computer joined. GUESS */
     val wifiCheckTimeoutMs: Long = 15_000L,
     val pinTries: Int = 5,
+    /**
+     * E10: the head unit's signal at or under this is `wifi.weak`. On 2026-11-09 it read -76 to
+     * -78 dBm on 5 GHz and dropped off twice. GUESS
+     */
+    val wifiWeakRssi: Int = -70,
     val pinLockoutMs: Long = 5 * 60_000L,
+
+    // Phase 2: routines run on the robot (R20–R28). Times marked CODE are the phone's (DriveController).
+    /**
+     * R28: a lost phone doesn't stop a routine (R24–R27). ON since 2026-11-09, by the user's
+     * decision, ahead of runbook rows 2 and 3 (the person sensor), which are still open. Off: a
+     * lost phone ends a routine's lamps at the 5 s lease, as in Phase 1. Phase 1 lamp runs keep
+     * the lease either way.
+     */
+    val phoneAwayCarriesOn: Boolean = true,
+    /** R27: no phone this long after a routine ends, or while idle, and the robot goes to charge. GUESS */
+    val phoneAwayChargeMs: Long = 60_000L,
+    /** A stop not reached is tried again for this long, then left out. The phone's TASK_RETRY_MS. CODE */
+    val taskRetryMs: Long = 30_000L,
+    /** Between tries. The phone's TASK_RETRY_GAP_MS. CODE */
+    val taskRetryGapMs: Long = 5_000L,
+    /** % over the low-battery level a routine needs to start. The phone's TASK_START_MARGIN. CODE */
+    val taskStartMargin: Int = 5,
+    /** This close to a point counts as there. The phone's ARRIVED_M. GUESS */
+    val arrivedMetres: Double = 0.3,
+    /** No motion this long after `nav_point[..]`: the trip failed. GUESS */
+    val tripStartMs: Long = 20_000L,
+    /** Moved, then still this long short of the point: the trip failed. The robot can wait for a doorway. GUESS */
+    val tripStallMs: Long = 60_000L,
+    /** No `nav_result`, but still this long after moving and within [arrivedMetres]: arrived. GUESS */
+    val tripSettleMs: Long = 3_000L,
+    /** The longest one trip may take. GUESS */
+    val tripMaxMs: Long = 15 * 60_000L,
+    /**
+     * After `dock:stop` on the pile, before `nav_point[..]`. UNKNOWN: whether `nav_point` from the pile
+     * pulls away by itself (the phone drives 0.3 m forward first; that command isn't on our allowlist).
+     */
+    val undockSettleMs: Long = 3_000L,
 )

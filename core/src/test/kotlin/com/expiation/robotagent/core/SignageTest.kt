@@ -7,7 +7,7 @@ class SignageTest {
     private val r = Samples.ready
 
     @Test fun eachSampleShowsItsPage() {
-        for ((page, st) in Samples.all) assertEquals(page.name, page, Signage.of(st).page)
+        for ((page, st) in Samples.all) assertEquals(page.name, if (page == Page.ESTOP) Page.READY else page, Signage.of(st).page)
         assertEquals(Page.STARTING, Signage.of(null).page)
     }
 
@@ -20,8 +20,29 @@ class SignageTest {
         assertEquals("0:01", sign.big)
     }
 
-    @Test fun estopBeatsCountdownAndMoving() {
-        assertEquals(Page.ESTOP, Signage.of(r.copy(estop = true, moving = true, lamp = LampState.Countdown(0, 1))).page)
+    @Test fun estopDoesNotReplaceARealCountdownWarning() {
+        assertEquals(Page.COUNTDOWN, Signage.of(r.copy(estop = true, moving = true, lamp = LampState.Countdown(0, 1))).page)
+    }
+
+    @Test fun estopIsHeaderStateAndDoesNotInterruptNavigation() {
+        val stopped = r.copy(estop = true, faults = listOf(Fault.ESTOP.name))
+        assertEquals(Page.READY, Signage.of(stopped).page)
+        assertEquals(Signage.of(r).title, Signage.of(stopped).title)
+        assertFalse(Signage.interruptsNavigation(stopped))
+        val ended = stopped.copy(lastOffKind = OffKind.FAULT, lastOffReason = Fault.ESTOP.text, runEndedAgoMs = 1000)
+        assertEquals(Page.READY, Signage.of(ended).page)
+        assertFalse(Signage.interruptsNavigation(ended))
+        assertTrue(Signage.interruptsNavigation(stopped.copy(lamp = LampState.On(0,0))))
+    }
+
+    @Test fun headerPresentationDoesNotRemoveTheEstopLampInterlock() {
+        val sim = Sim().started()
+        sim.setCore(button = 0)
+        sim.run(500)
+        val decision = sim.lamp()
+        assertFalse(decision.accepted)
+        assertTrue(decision.reasons.any { it == Fault.ESTOP.text })
+        assertFalse(sim.cmds().contains(Cmd.LAMP_ON))
     }
 
     @Test fun countdownBeatsMoving() {
@@ -30,9 +51,29 @@ class SignageTest {
     }
 
     @Test fun afterRunPageLastsAMinuteThenReady() {
-        val ended = r.copy(lastOffKind = OffKind.STOPPED, runEndedAgoMs = 59_000)
-        assertEquals(Page.UV_OFF, Signage.of(ended).page)
+        val ended = r.copy(lastOffKind = OffKind.TIME_UP, runEndedAgoMs = 59_000)
+        assertEquals(Page.RUN_DONE, Signage.of(ended).page)
         assertEquals(Page.READY, Signage.of(ended.copy(runEndedAgoMs = 61_000)).page)
+    }
+
+    @Test fun normalStopHasNoDedicatedAftermathPage() {
+        assertEquals(Page.READY,Signage.of(r.copy(lastOffKind=OffKind.STOPPED,runEndedAgoMs=100)).page)
+    }
+
+    @Test fun routineWaitingUsesHomeWhileRealMotionAndUvKeepTheirOwnViews() {
+        val routine=r.copy(taskLine="Ward A · paused")
+        assertEquals(Page.READY,Signage.of(routine).page)
+        assertEquals("ROBOT STATUS",Signage.of(routine).title)
+        assertEquals(Page.MOVING,Signage.of(routine.copy(moving=true)).page)
+        assertEquals(Page.UV_ON,Signage.of(routine.copy(lamp=LampState.On(0,0))).page)
+    }
+
+    @Test fun phoneLossIsAnInterruptionNotACompletion() {
+        val interrupted=r.copy(lastOffKind=OffKind.LOST_PHONE,runEndedAgoMs=100)
+        assertEquals("PHONE CONNECTION LOST",Signage.of(interrupted).title)
+        assertEquals(Page.RUN_DONE,Signage.of(interrupted.copy(lastOffKind=OffKind.TIME_UP)).page)
+        assertFalse(Signage.canShowPairCode(Page.UV_OFF))
+        assertFalse(Signage.canShowPairCode(Page.NOT_READY))
     }
 
     @Test fun lockedAloneIsStillReady() {
@@ -84,6 +125,35 @@ class SignageTest {
     @Test fun offIsSpokenOnlyAfterARun() {
         assertEquals(Say.OFF, Say.onEnter(LampState.Off, null, wasRunning = true))
         assertNull(Say.onEnter(LampState.Off, null, wasRunning = false))
+    }
+
+    /** The charge trip: one screen for the wait and the drive; spoken as the wait starts and as it sets off, never with a time. */
+    @Test fun chargeTripSpeaksTwiceWithoutATimeline() {
+        val soon = Say.onChargeEnter("warning", ChargeController.LOW)!!
+        assertTrue(soon, soon.startsWith("Battery low.") && "about to go to its charger" in soon)
+        assertEquals(Say.CHARGE_GO, Say.onChargeEnter("going", ChargeController.LOW))
+        assertFalse("not said for a requested trip", Say.onChargeEnter("warning", "No phone for 60 s")!!.contains("Battery low"))
+        for (line in listOf(soon, Say.CHARGE_GO)) assertFalse(line, line.any { it.isDigit() } || "second" in line)
+        for (w in listOf("ok", "needed", "locked", "failed", "snoozed")) assertNull(w, Say.onChargeEnter(w, null))
+        for (w in Signage.CHARGE_TRIP) {
+            val sign = Signage.of(r.copy(charge = w, chargeWhy = ChargeController.LOW, chargeWarningLeftMs = 8_000))
+            assertEquals(w, Page.TO_CHARGER, sign.page)
+            assertEquals(w, "BATTERY LOW", sign.title)
+            assertNull(w, sign.big)
+        }
+    }
+
+    /** Every spoken line goes with a page: a STOP and the e-stop show READY, so nothing is said. */
+    @Test fun offIsSpokenOnlyWhenAnAfterRunPageShows() {
+        for ((kind, reason) in listOf(OffKind.TIME_UP to "Time up", OffKind.LOST_PHONE to "Lost the phone",
+                OffKind.FAULT to Fault.BUMPER.text)) {
+            assertEquals("$kind", Say.OFF, Say.onEnter(LampState.Off, null, wasRunning = true, offKind = kind, offReason = reason))
+            assertNotEquals("$kind", Page.READY, Signage.of(r.copy(lastOffKind = kind, lastOffReason = reason, runEndedAgoMs = 100)).page)
+        }
+        for ((kind, reason) in listOf(OffKind.STOPPED to "Stopped from a phone", OffKind.FAULT to Fault.ESTOP.text)) {
+            assertNull("$kind $reason", Say.onEnter(LampState.Off, null, wasRunning = true, offKind = kind, offReason = reason))
+            assertEquals("$kind $reason", Page.READY, Signage.of(r.copy(lastOffKind = kind, lastOffReason = reason, runEndedAgoMs = 100)).page)
+        }
     }
 
     @Test fun pairingCodeNeverCoversAWarning() {

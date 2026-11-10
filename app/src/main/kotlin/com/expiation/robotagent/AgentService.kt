@@ -19,10 +19,12 @@ import com.expiation.robotagent.core.Api
 import com.expiation.robotagent.core.Cmd
 import com.expiation.robotagent.core.FilePinStore
 import com.expiation.robotagent.core.FileSettingsStore
+import com.expiation.robotagent.core.FileTaskStore
 import com.expiation.robotagent.core.FileTokenStore
 import com.expiation.robotagent.core.LampState
 import com.expiation.robotagent.core.LogLine
 import com.expiation.robotagent.core.MiniHttp
+import com.expiation.robotagent.core.Out
 import com.expiation.robotagent.core.Pairing
 import com.expiation.robotagent.core.PinGate
 import com.expiation.robotagent.core.Reply
@@ -30,6 +32,7 @@ import com.expiation.robotagent.core.Say
 import com.expiation.robotagent.core.Source
 import com.expiation.robotagent.core.Tuning
 import com.expiation.robotagent.core.WifiSetup
+import com.expiation.robotagent.core.Wire
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
@@ -48,6 +51,8 @@ object AgentHub {
     val voiceStatus = MutableStateFlow("starting")
     /** The pairing code to draw on the robot's screen, or null. Never sent to phones. */
     val pairCode = MutableStateFlow<String?>(null)
+    /** The last code ran out unused: the screen says so, with Refresh. */
+    val pairExpired = MutableStateFlow(false)
     /** "required · 2 phones" for the engineering view. */
     val pairingStatus = MutableStateFlow("")
     /** R15: where Wi-Fi setup is, for its screen. Holds no password. */
@@ -67,7 +72,7 @@ object AgentHub {
 
     fun stop(reason: String) = service?.post { it.stop(reason, SystemClock.elapsedRealtime()) }
     fun sensor(on: Boolean) = service?.post { it.setSensorManual(on, SystemClock.elapsedRealtime()) }
-    fun speakTest() = service?.voice?.speak("This is the robot agent speaking. Voice test.")
+    fun speakTest() = service?.voice?.speak(Voice.TEST_LINE)
     /** Engineering view: show a code on the screen for a phone to pair with. */
     fun showPairCode() = service?.pairing?.let { p -> Thread { p.ask() }.start() }
     fun forgetPhones() = service?.pairing?.clear()
@@ -96,6 +101,8 @@ class AgentService : Service() {
     private var lastSpokeOnAt = 0L
     private var lastLogPush = 0L
     private var lastBeat = 0L
+    private var lastWifiRead = 0L
+    private val headWifi by lazy { WifiHead(this) }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -104,8 +111,13 @@ class AgentService : Service() {
         startForeground(1, notification())
         installCrashHandler()
 
-        agent = Agent(Tuning(), wire = { cmd -> link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }, lampsUnlocked = Unlock.isUnlocked(this),
-            chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")))
+        val wire = object : Wire {
+            override fun send(cmd: Out) { link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }
+            override fun stopped() = link.stopped()
+        }
+        agent = Agent(Tuning(), wire = wire, lampsUnlocked = true,
+            chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")),
+            tasksUnlocked = TasksUnlock.isUnlocked(this), taskStore = FileTaskStore(File(filesDir, "tasks")))
         pin = PinGate(agent.t, FilePinStore(File(filesDir, "setup_pin"))) { SystemClock.elapsedRealtime() }
         link = SerialLink(
             path = PORT,
@@ -117,7 +129,7 @@ class AgentService : Service() {
         link.start()
         pairing = Pairing(FileTokenStore(File(filesDir, "paired_tokens")), required = { RequirePairing.isOn(this) },
             now = { SystemClock.elapsedRealtime() })
-        voice = Voice(this) { AgentHub.voiceStatus.value = it }
+        voice = Voice(this, volume = { agent.settings.voiceVolume }) { AgentHub.voiceStatus.value = it }
         handler.post(tick)
         startHttp()
         startService(Intent(this, GuardianService::class.java))
@@ -153,9 +165,15 @@ class AgentService : Service() {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             try {
-                agent.lampsUnlocked = Unlock.isUnlocked(this@AgentService)
                 agent.chargeUnlocked = ChargeUnlock.isUnlocked(this@AgentService)
+                agent.tasksUnlocked = TasksUnlock.isUnlocked(this@AgentService)
                 agent.tick(now)
+                if (now - lastWifiRead >= WIFI_READ_MS) { agent.onHeadWifi(headWifi.signal()); lastWifiRead = now }
+                agent.hostnameToFetch(now)?.let { ip ->
+                    Thread({ val body = RosHttp.hostname(ip); handler.post { agent.onHostnameHttp(body) } }, "http-hostname").start()
+                }
+                agent.takeNavCancel()?.let { ip -> Thread({ RosHttp.cancelGoal(ip) }, "http-cancel-goal").start() }
+                if (agent.takeVoiceTest()) voice?.speak(Voice.TEST_LINE)
                 speakOnChange(now)
                 speakCharge()
                 AgentHub.wifi.value = agent.wifi.state
@@ -164,7 +182,9 @@ class AgentService : Service() {
                     lastBeat = now
                 }
                 AgentHub.state.value = agent.snapshot(now, System.currentTimeMillis())
-                AgentHub.pairCode.value = pairing.shownCode()
+                val pairScreen = pairing.screen()
+                AgentHub.pairCode.value = (pairScreen as? Pairing.Screen.Code)?.code
+                AgentHub.pairExpired.value = pairScreen == Pairing.Screen.Expired
                 if (now - lastLogPush > 500) AgentHub.pairingStatus.value =
                     (if (pairing.required()) "required" else "not required") + " · ${pairing.paired()} phone" + (if (pairing.paired() == 1) "" else "s")
                 if (now - lastLogPush > 500) { AgentHub.log.value = agent.logLines(); lastLogPush = now }
@@ -182,7 +202,8 @@ class AgentService : Service() {
         val v = voice ?: return
         if (st.javaClass != lastLampClass) {
             val left = (st as? LampState.Countdown)?.let { it.endsAt - now }
-            Say.onEnter(st, left, wasRunning = lastLampClass != null)?.let { v.speak(it) }
+            Say.onEnter(st, left, wasRunning = lastLampClass != null,
+                offKind = agent.lamp.lastOffKind, offReason = agent.lamp.lastOffReason)?.let { v.speak(it) }
             if (st is LampState.On) lastSpokeOnAt = now
             lastLampClass = st.javaClass
         } else if (st is LampState.On && now - lastSpokeOnAt > 30_000) {
@@ -190,10 +211,10 @@ class AgentService : Service() {
         }
     }
 
-    /** R14: say it out loud before the robot moves off by itself. */
+    /** R14: once as the wait before a charge trip starts (no timeline), once as it sets off. */
     private fun speakCharge() {
         val w = agent.charge.word
-        if (w != lastChargeWord && w == "warning") voice?.speak(Say.chargeWarning(agent.t.chargeWarningMs / 1000))
+        if (w != lastChargeWord) Say.onChargeEnter(w, agent.charge.why)?.let { voice?.speak(it) }
         lastChargeWord = w
     }
 
@@ -242,7 +263,14 @@ class AgentService : Service() {
             port = HTTP_PORT
             setAttribute("api", "1")
         }
-        handler.postDelayed({
+        // Wait for the hostname (serial or HTTP), up to NSD_WAIT_MS: without it the TXT has no
+        // `host`, and the phone has to ask GET /v1/info for it instead.
+        val askedAt = SystemClock.elapsedRealtime()
+        lateinit var advertise: Runnable
+        advertise = Runnable {
+            if (agent.rosHostname == null && SystemClock.elapsedRealtime() - askedAt < NSD_WAIT_MS) {
+                handler.postDelayed(advertise, 500); return@Runnable
+            }
             agent.rosHostname?.let { info.setAttribute("host", it) }
             val l = object : NsdManager.RegistrationListener {
                 override fun onServiceRegistered(s: NsdServiceInfo) {}
@@ -252,7 +280,8 @@ class AgentService : Service() {
             }
             nsdListener = l
             runCatching { m.registerService(info, NsdManager.PROTOCOL_DNS_SD, l) }
-        }, 3_000) // give hostname:get a moment to answer
+        }
+        handler.postDelayed(advertise, 3_000) // give hostname:get a moment to answer
     }
 
     /** R7: a crash sends OFF straight to the port before the process dies. */
@@ -279,6 +308,9 @@ class AgentService : Service() {
         const val TAG = "AgentService"
         const val PORT = "/dev/ttyS5"
         const val HTTP_PORT = 8765
+        const val NSD_WAIT_MS = 15_000L
+        /** E10: how often the head unit's Wi-Fi signal is read for the state. */
+        const val WIFI_READ_MS = 2_000L
     }
 }
 
@@ -286,8 +318,40 @@ private object Build {
     fun serialShort(): String = (android.os.Build.MODEL ?: "unit").replace(Regex("[^A-Za-z0-9]"), "").take(12)
 }
 
-/** Navigation computer's web API, used only to send OFF a second way. */
+/** Navigation computer's web API: OFF a second way, and its hostname when serial doesn't give it. */
 object RosHttp {
+    /** POST /cmd/cancel_goal: ends a navigation trip (the e-stop only pauses one). Makes the robot safer. */
+    fun cancelGoal(ip: String) {
+        try {
+            val c = URL("http://$ip/cmd/cancel_goal").openConnection() as HttpURLConnection
+            c.connectTimeout = 1_500; c.readTimeout = 1_500
+            c.requestMethod = "POST"; c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write("{}".toByteArray()) }
+            c.responseCode
+            c.disconnect()
+        } catch (e: Throwable) {
+            Log.w("RosHttp", "http cancel_goal failed: ${e.message}")
+        }
+    }
+
+    /** GET /reeman/hostname: the body (at most 1 KB), or null. Read-only. */
+    fun hostname(ip: String): String? = try {
+        val c = URL("http://$ip/reeman/hostname").openConnection() as HttpURLConnection
+        c.connectTimeout = 1_500; c.readTimeout = 1_500
+        try {
+            if (c.responseCode != 200) null
+            else c.inputStream.use { s ->
+                val buf = ByteArray(1024); var n = 0
+                while (n < buf.size) { val r = s.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+                String(buf, 0, n, Charsets.UTF_8)
+            }
+        } finally { c.disconnect() }
+    } catch (e: Throwable) {
+        Log.w("RosHttp", "hostname failed: ${e.message}")
+        null
+    }
+
     fun lampsOff(ip: String) {
         try {
             val c = URL("http://$ip/cmd/external_power_supply").openConnection() as HttpURLConnection
@@ -304,23 +368,23 @@ object RosHttp {
 }
 
 /**
- * Lamps are locked unless a file exists in the app's files folder. It's deleted on every
- * boot, so an unlock never survives a restart. To unlock for a test (debug build):
- *   adb -s <serial> shell run-as com.expiation.robotagent touch files/lamps_unlocked
- */
-object Unlock {
-    fun file(c: Context) = File(c.filesDir, "lamps_unlocked")
-    fun isUnlocked(c: Context) = file(c).exists()
-    fun clear(c: Context) { file(c).delete() }
-}
-
-/**
- * R14: the charge trip moves the robot, so it has its own lock, the same pattern as the lamps:
+ * R14: the charge trip moves the robot, so it has its own lock, the using a separate development gate:
  * locked unless the file exists, and every boot deletes it.
  *   adb -s <serial> shell run-as com.expiation.robotagent touch files/charge_unlocked
  */
 object ChargeUnlock {
     fun file(c: Context) = File(c.filesDir, "charge_unlocked")
+    fun isUnlocked(c: Context) = file(c).exists()
+    fun clear(c: Context) { file(c).delete() }
+}
+
+/**
+ * Phase 2: routines drive the robot from point to point, so they have their own lock, the same
+ * pattern again: locked unless the file exists, and every boot deletes it.
+ *   adb -s <serial> shell run-as com.expiation.robotagent touch files/tasks_unlocked
+ */
+object TasksUnlock {
+    fun file(c: Context) = File(c.filesDir, "tasks_unlocked")
     fun isUnlocked(c: Context) = file(c).exists()
     fun clear(c: Context) { file(c).delete() }
 }

@@ -5,16 +5,17 @@ import android.util.Log
 import com.aill.androidserialport.SerialPort
 import com.expiation.robotagent.core.Cmd
 import com.expiation.robotagent.core.Out
+import com.expiation.robotagent.core.WriteQueue
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
-import java.util.concurrent.LinkedBlockingDeque
 import java.util.concurrent.TimeUnit
 
 /**
  * Owns /dev/ttyS5 (R1): opens it, makes sure the line settings are right, reads bytes on
  * its own thread, writes commands 50 ms apart as Reeman's library does, and reopens the
- * port by itself if anything fails. Lamp OFF jumps the queue.
+ * port by itself if anything fails. Lamp OFF jumps the queue, and an ON or trip overtaken by an
+ * OFF or STOP is never written ([WriteQueue], E4).
  */
 class SerialLink(
     private val path: String,
@@ -25,7 +26,7 @@ class SerialLink(
 ) {
     @Volatile private var port: SerialPort? = null
     @Volatile private var running = false
-    private val queue = LinkedBlockingDeque<Out>()
+    private val queue = WriteQueue()
     private var capture: Capture? = null
 
     /** The output stream of the open port, for the crash handler's last-gasp OFF. */
@@ -46,10 +47,10 @@ class SerialLink(
     }
 
     /** Only what the agent built ([Out]): the Wi-Fi frame carries a password, so nothing here logs a command. */
-    fun send(cmd: Out) {
-        if (Cmd.forbidden(cmd.text)) return
-        if (cmd == Cmd.LAMP_OFF) queue.offerFirst(cmd) else queue.offerLast(cmd)
-    }
+    fun send(cmd: Out) = queue.offer(cmd)
+
+    /** STOP: lamp ONs and trips still queued are dropped at write time. */
+    fun stopped() = queue.stopped()
 
     private fun readLoop() {
         val buf = ByteArray(2048)
@@ -93,22 +94,14 @@ class SerialLink(
 
     private fun writeLoop() {
         while (running) {
-            val cmd = queue.pollFirst(200, TimeUnit.MILLISECONDS) ?: continue
-            val out = port?.outputStream
-            if (out == null) {
-                // Port not open: keep OFF for when it is; drop everything else.
-                if (cmd == Cmd.LAMP_OFF && queue.none { it == Cmd.LAMP_OFF }) queue.offerFirst(cmd)
-                SystemClock.sleep(100)
-                continue
+            // Port not open: OFF is kept for when it is, everything else dropped (in WriteQueue).
+            when (queue.writeNext(port?.outputStream, 200)) {
+                WriteQueue.Result.IDLE -> {}
+                WriteQueue.Result.DROPPED -> Log.w(TAG, "dropped a command overtaken by OFF or STOP (${queue.dropped} so far)")
+                WriteQueue.Result.NO_PORT -> SystemClock.sleep(100)
+                WriteQueue.Result.FAILED -> { Log.e(TAG, "write failed"); SystemClock.sleep(50) }
+                WriteQueue.Result.WRITTEN -> SystemClock.sleep(50)
             }
-            try {
-                out.write(cmd.bytes)
-                out.flush()
-            } catch (e: Throwable) {
-                Log.e(TAG, "write failed: ${cmd.name}", e)
-                if (cmd == Cmd.LAMP_OFF) queue.offerFirst(cmd)
-            }
-            SystemClock.sleep(50)
         }
     }
 

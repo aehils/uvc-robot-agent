@@ -7,9 +7,14 @@
 #   agent watch              that line every second (Ctrl-C to stop)
 #   agent state              the full state JSON
 #   agent sensor on|off      switch the person sensor without a run
-#   agent unlock | lock      allow / forbid lamps until the next reboot
+#   agent unlock | lock      retired: the UV development lock has been removed
 #   agent charge-unlock | charge-lock   allow / forbid idle auto-charge (MOVES THE ROBOT) until the next reboot
 #   agent settings <low%> [point]       POST /v1/settings: low-battery level (floor 20) and the pile's point name
+#   agent tasks-unlock | tasks-lock     allow / forbid routines (Phase 2, DRIVE THE ROBOT) until the next reboot
+#   agent routines | reports            the routines and reports kept on the robot
+#   agent task                          the routine under way, if any
+#   agent task-pause | task-end         pause / end the routine under way (never need a token)
+#   agent route-test <point> [point…]   ASKS FIRST. DRIVES THE ROBOT to each saved point in turn, lamps off, then the pile
 #   agent pin                set the PIN for Wi-Fi setup on the robot's screen (asked twice, never shown)
 #   agent wifi-perms         let the agent list networks and read the head unit's network name (location permission)
 #   agent uv <secs>          ASKS FIRST. Timed UV run from the laptop, holding the phone lease
@@ -87,7 +92,7 @@ lease_loop() {  # renew every second while the run lasts; returns when lamp is o
 }
 
 cmd=${1:-}; shift || true
-case "$cmd" in install|start|check|watch|state|sensor|unlock|lock|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream) need_dev ;; esac
+case "$cmd" in install|start|check|watch|state|sensor|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
 case "$cmd" in
   install)
     [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
@@ -111,8 +116,8 @@ case "$cmd" in
   watch) fwd; while :; do line; sleep 1; done ;;
   state) fwd; get /v1/state | python3 -I -m json.tool ;;
   sensor) fwd; log "sensor ${1:-on}: $(post /v1/sensor "{\"on\":$([ "${1:-on}" = on ] && echo true || echo false)}")" ;;
-  unlock) A run-as $PKG touch files/lamps_unlocked && log "lamps UNLOCKED until the next reboot" ;;
-  lock) A run-as $PKG rm -f files/lamps_unlocked; log "lamps locked" ;;
+  unlock) log "UV development lock removed: no unlock is required, including after reboot" ;;
+  lock) die "UV development lock removed; this command no longer disables lamps. Use agent stop to stop activity" ;;
   charge-unlock)
     [ "${AGENT_NO_ADB:-0}" = 1 ] && die "fake agent: restart it with AGENT_CHARGE_UNLOCKED=1"
     read -r -p "Auto-charge DRIVES the robot by itself when idle and low. Allow it until the next reboot? [y/N] " a
@@ -120,6 +125,49 @@ case "$cmd" in
     A run-as $PKG touch files/charge_unlocked && log "auto-charge UNLOCKED until the next reboot"
     ;;
   charge-lock) A run-as $PKG rm -f files/charge_unlocked; log "auto-charge locked" ;;
+  tasks-unlock)
+    [ "${AGENT_NO_ADB:-0}" = 1 ] && die "fake agent: restart it with AGENT_NAV=1"
+    read -r -p "Routines DRIVE the robot from point to point. Allow them until the next reboot? [y/N] " a
+    [ "$a" = y ] || die "not confirmed"
+    A run-as $PKG touch files/tasks_unlocked && log "routines UNLOCKED until the next reboot"
+    ;;
+  tasks-lock) A run-as $PKG rm -f files/tasks_unlocked; log "routines locked" ;;
+  routines) fwd; get /v1/routines | python3 -I -m json.tool ;;
+  reports) fwd; get /v1/reports | python3 -I -c '
+import json,sys
+for r in json.load(sys.stdin)["reports"]: print("%s: %s%s" % (r["title"], r["detail"], (" · " + r["next_step"]) if r.get("next_step") else ""))' ;;
+  task) fwd; get /v1/state | python3 -I -c '
+import json,sys
+s=json.load(sys.stdin); t=s.get("task")
+if not t: print("no routine running; last report:", (s.get("lastReport") or {}).get("detail")); sys.exit()
+print("%s · %s of %s · %s %s%s · phone %s%s" % (t["name"], t["number"], t["total"], t["stage"], t["stop"],
+  " (%s)" % t["problem"] if t.get("problem") else "", t["controller"], " AWAY %ss" % (t["phoneAwayMs"]//1000) if t["phoneAway"] else ""))
+for e in t["events"][-5:]: print("  -%ss %s" % (e["agoMs"]//1000, e["detail"]))' ;;
+  task-pause) fwd; log "task pause: $(post /v1/task/pause '{}')" ;;
+  task-end) fwd; log "task end: $(post /v1/task/end '{"reason":"laptop"}')" ;;
+  route-test)
+    [ $# -ge 1 ] || die "agent route-test <point> [point…]: saved point names, in order"
+    fwd
+    read -r -p "The robot will DRIVE to $* in turn, lamps off, then try its pile. Everyone clear, a hand near STOP? [y/N] " a
+    [ "$a" = y ] || die "not confirmed"
+    body=$(python3 -I -c '
+import json,sys,time
+pts=sys.argv[1:]
+task={"id":"route_test","name":"Route test","stops":[{"point":p,"minutes":1} for p in pts],"delay_s":15,"rounds":1,
+      "when_done":"STAY","lamps_off":True}
+print(json.dumps({"task":task,"points":[{"name":p} for p in pts],"pile":"charging_pile",
+      "requestId":"laptop-%d" % time.time(),"controller":"laptop"}))' "$@")
+    r=$(post /v1/task/start "$body"); log "route test: $r"
+    case "$r" in *'"ok":true'*) ;; *) die "refused" ;; esac
+    trap 'post /v1/stop '"'"'{"reason":"Ctrl-C on the laptop"}'"'"' >/dev/null; log "stopped by Ctrl-C"; exit 1' INT
+    while :; do
+      post /v1/lease '{"controller":"laptop"}' >/dev/null
+      t=$("$0" task 2>/dev/null | head -1); log "$t"
+      case "$t" in "no routine running"*) break ;; esac
+      sleep 1
+    done
+    "$0" reports | head -1
+    ;;
   settings)
     low=${1:?low-battery percent}; fwd
     body=$(printf '{"lowBattery":%s' "$(echo "$low" | tr -cd 0-9)")
@@ -205,5 +253,5 @@ case "$cmd" in
     log "restored: ttyS5 held by $(holder | tr '\n' ' ')"
     ;;
   remove) A am force-stop $PKG; adb -s "$SERIAL" uninstall $PKG | tee -a "$LOG" ;;
-  *) sed -n '2,24p' "$0"; exit 1 ;;
+  *) sed -n '2,28p' "$0"; exit 1 ;;
 esac

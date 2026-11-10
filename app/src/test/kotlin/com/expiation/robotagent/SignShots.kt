@@ -23,8 +23,19 @@ abstract class SignShots(density: Density, dpi: Int) {
     )
 
     @Test fun allPages() {
+        paparazzi.snapshot("WIFI_SETUP") { androidx.compose.material3.MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink)) { WifiFrame { WifiNetworkContent() } } }
+        paparazzi.snapshot("ENGINEERING") { androidx.compose.material3.MaterialTheme(colorScheme = androidx.compose.material3.darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink)) { Screen({}, {}, {}) } }
+        paparazzi.snapshot("BATTERY_NORMAL") { Signboard(Samples.ready.copy(battery = 87, charging = false)) }
+        paparazzi.snapshot("BATTERY_CHARGING_LOW") { Signboard(Samples.ready.copy(battery = 19, charging = true)) }
+        paparazzi.snapshot("BATTERY_AMBER") { Signboard(Samples.ready.copy(battery = 40, charging = false, lowBattery = 25)) }
+        paparazzi.snapshot("BATTERY_LOW") { Signboard(Samples.ready.copy(battery = 25, charging = false, lowBattery = 25)) }
+        paparazzi.snapshot("BATTERY_UNKNOWN") { Signboard(Samples.ready.copy(battery = null, charging = null)) }
+        paparazzi.snapshot("STARTING") { Signboard(null) }
         for ((page, st) in Samples.all) paparazzi.snapshot(page.name) { Signboard(st) }
+        paparazzi.snapshot("CHARGING_TRIP") { Signboard(Samples.ready.copy(charge = "going", battery = 19)) }
+        paparazzi.snapshot("RESUME") { Signboard(Samples.ready.copy(lamp = com.expiation.robotagent.core.LampState.Countdown(0, 300_000, resume = true), countdownLeftMs = 12_000)) }
         paparazzi.snapshot("PAIRING") { Signboard(Samples.ready, pairCode = "482913") }
+        paparazzi.snapshot("PAIRING_EXPIRED") { Signboard(Samples.ready, pairExpired = true) }
     }
 }
 

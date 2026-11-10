@@ -1,25 +1,57 @@
 package com.expiation.robotagent
 
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import kotlinx.coroutines.delay
+import kotlin.math.abs
+import androidx.compose.animation.core.keyframes
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.material3.Surface
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
+import com.expiation.robotagent.core.Fault
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -44,7 +76,7 @@ import com.expiation.robotagent.core.Tuning
 /*
  * The robot's public screen: one full-screen sign at a time (R12). Sizes are in "design
  * units" for a 1024×600 screen and scale with the real one, because the head unit's
- * density isn't known yet. Colours follow safety signs: red DANGER, orange WARNING,
+ * density isn't known yet. Everyday states use navy and ice blue. Hazard colours are reserved: red DANGER, orange WARNING,
  * yellow CAUTION. Motion is a slow pulse only, never a fast flash.
  */
 
@@ -54,15 +86,15 @@ object SignColors {
     val CautionYellow = Color(0xFFFFD100)
     val UvViolet = Color(0xFF8E5CFF)
     val Black = Color(0xFF0B0B0C)
-    val Ink = Color(0xFF15191E)
-    val Calm = Color(0xFF0F1D16)
-    val CalmGreen = Color(0xFF2FB36B)
-    val Grey = Color(0xFF9AA4AE)
+    val Ink = Color(0xFF102D46)
+    val Calm = Color(0xFF102D46)
+    val CalmGreen = Color(0xFFA9DEFF)
+    val Grey = Color(0xFFB6CADA)
     val White = Color.White
 }
 
 /** Design unit → real size, set by [Signboard] from the screen's size. */
-private val LocalU = staticCompositionLocalOf { 1f }
+internal val LocalU = staticCompositionLocalOf { 1f }
 
 @Composable private fun u(v: Number): Dp = (v.toFloat() * LocalU.current).dp
 @Composable private fun t(v: Number): TextUnit = (v.toFloat() * LocalU.current).sp
@@ -73,24 +105,31 @@ fun Signboard(
     state: AgentState?,
     sign: Sign = Signage.of(state),
     pairCode: String? = null,
+    /** The last code ran out: "This code has expired", and [onPairRefresh] for a new one. */
+    pairExpired: Boolean = false,
+    onPairRefresh: () -> Unit = {},
     preview: Boolean = false,
-    onStop: () -> Unit = {},
     onEngineering: () -> Unit = {},
     onEndPreview: () -> Unit = {},
+    onExit: () -> Unit = {},
+    headerState: AgentState? = state,
 ) {
-    BoxWithConstraints(Modifier.fillMaxSize().background(bodyColor(sign.level))) {
+    BoxWithConstraints(Modifier.fillMaxSize().background(screenColor(sign))) {
         val scale = minOf(maxWidth.value / 1024f, maxHeight.value / 600f)
         CompositionLocalProvider(LocalU provides scale) {
-            Column(Modifier.fillMaxSize().then(pulseBorder(sign))) {
-                sign.signalWord?.let { SignalBand(it, sign.level) }
-                Box(Modifier.weight(1f).fillMaxWidth()) { Body(sign, state) }
-                BottomBar(state, sign, onStop, onEngineering)
+            Column(Modifier.fillMaxSize()) {
+                StatusBand(headerState, sign, onEngineering, onExit)
+                if (!immersive(sign) && !normalMotion(sign)) sign.signalWord?.let { SignalBand(it, sign.level) }
+
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    if ((pairCode != null || pairExpired) && Signage.canShowPairCode(sign.page) && state?.taskLine == null) PairingBody(pairCode, sign, onPairRefresh)
+                    else Body(sign, state)
+                }
             }
-            // Over the body only: the bottom bar, and STOP, stay uncovered.
-            if (pairCode != null && Signage.canShowPairCode(sign.page)) PairCodeOverlay(pairCode)
+            // Preview is deliberately marked and can be dismissed.
             if (preview) {
                 Text("PREVIEW", color = SignColors.Black, fontSize = t(20), fontWeight = FontWeight.Black,
-                    modifier = Modifier.align(Alignment.TopEnd).padding(u(10))
+                    modifier = Modifier.align(Alignment.BottomStart).padding(u(10))
                         .background(SignColors.White, RoundedCornerShape(u(6)))
                         .combinedClickable(onClick = onEndPreview).padding(horizontal = u(10), vertical = u(4)))
             }
@@ -106,13 +145,26 @@ private fun bodyColor(l: Level) = when (l) {
     Level.INFO -> SignColors.Ink
 }
 
-/** UV on: the whole screen edge breathes red, once a second. */
+private val FullDanger = Color(0xFFB40E29)
+private fun normalMotion(sign: Sign) = sign.page == Page.MOVING && sign.title == "ROBOT MOVING"
+private fun immersive(sign: Sign) = sign.page in setOf(Page.COUNTDOWN, Page.UV_ON, Page.PAUSED)
+private fun screenColor(sign: Sign) = when {
+    sign.title == "PHONE CONNECTION LOST" -> Color(0xFF081D2E)
+    sign.title == "ROBOT NEEDS ATTENTION" || sign.page == Page.NOT_READY -> SignColors.Ink
+    sign.page == Page.TO_CHARGER -> SignColors.Ink
+    normalMotion(sign) -> SignColors.Ink
+    sign.page == Page.UV_ON -> FullDanger
+    sign.page == Page.COUNTDOWN || sign.page == Page.PAUSED -> SignColors.WarningOrange
+    else -> bodyColor(sign.level)
+}
+
+/** Shared live status row for diagnostic and setup destinations. */
 @Composable
-private fun pulseBorder(sign: Sign): Modifier {
-    if (sign.page != Page.UV_ON) return Modifier
-    val tr = rememberInfiniteTransition(label = "pulse")
-    val a by tr.animateFloat(0.35f, 1f, infiniteRepeatable(tween(1000, easing = LinearEasing), RepeatMode.Reverse), label = "a")
-    return Modifier.border(u(14), SignColors.DangerRed.copy(alpha = a))
+internal fun RobotStatusHeader(state: AgentState?, onEngineering: () -> Unit, onExit: () -> Unit) {
+    val scale = minOf(LocalConfiguration.current.screenWidthDp / 1024f, 1f)
+    CompositionLocalProvider(LocalU provides scale) {
+        StatusBand(state, Signage.of(state), onEngineering, onExit)
+    }
 }
 
 @Composable
@@ -122,137 +174,699 @@ private fun SignalBand(word: String, level: Level) {
         Level.WARNING -> SignColors.WarningOrange to SignColors.Black
         else -> SignColors.CautionYellow to SignColors.Black
     }
-    Row(Modifier.fillMaxWidth().height(u(92)).background(bg), verticalAlignment = Alignment.CenterVertically,
+    Row(Modifier.fillMaxWidth().height(u(76)).background(bg), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center) {
-        AlertSymbol(Modifier.size(u(66)), triangle = if (level == Level.DANGER) SignColors.White else SignColors.Black,
+        AlertSymbol(Modifier.size(u(48)), triangle = if (level == Level.DANGER) SignColors.White else SignColors.Black,
             mark = bg)
         Spacer(Modifier.width(u(18)))
-        Text(word, color = fg, fontSize = t(64), fontWeight = FontWeight.Black, letterSpacing = t(6))
+        Text(word, color = fg, fontSize = t(42), fontWeight = FontWeight.Bold, letterSpacing = t(4))
     }
+}
+
+internal enum class MenuAction { PHONE, WIFI, ROUTINES, CHARGER, MAPS }
+internal val LocalMenuActions=staticCompositionLocalOf<(MenuAction)->Unit> { {} }
+
+private val MenuSurface = Color(0xFF153A55)
+private val MenuMuted = Color(0xFFB0C5D5)
+private val MenuLine = Color(0xFF345970)
+
+internal enum class MenuSeverity { NORMAL, ATTENTION, FAULT }
+
+/** Operational motion is normal; loss of required data or a real fault is not. */
+internal fun menuSeverity(state: AgentState?): MenuSeverity {
+    if (state == null) return MenuSeverity.ATTENTION
+    val failures = setOf("SERIAL_DOWN", "BOARD_SILENT", "NO_CORE_DATA", "SENSOR_FAULT", "SENSOR_NO_ANSWER", "BUMPER", "CLIFF", "LOST_POSITION")
+    if (!state.serialOk || state.faults.any { it in failures } || state.charge == "failed") return MenuSeverity.FAULT
+    if (!state.lampsUnlocked || "LOCKED" in state.faults || state.estop == true || state.person ||
+        (state.battery ?: 0) <= (state.lowBattery ?: Tuning().lowBatteryDefault)) return MenuSeverity.ATTENTION
+    return MenuSeverity.NORMAL
+}
+
+@Composable
+private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit, onExit: () -> Unit) {
+    var menuOpen by remember { mutableStateOf(false) }
+    val integrated = immersive(sign)
+    val ink = if (integrated && sign.page != Page.UV_ON) SignColors.Black else SignColors.White
+    val background = if (integrated || sign.title == "PHONE CONNECTION LOST") screenColor(sign) else SignColors.Ink
+    Row(Modifier.fillMaxWidth().height(u(72)).background(background).padding(horizontal = u(32)), verticalAlignment = Alignment.CenterVertically) {
+        Text("UVC ROBOT", color = if (integrated) ink else SignColors.CalmGreen, fontSize = t(22),
+            fontWeight = FontWeight.Bold, letterSpacing = t(3), modifier = Modifier.weight(1f))
+        EStopIndicator(state, if (integrated) { if (sign.page == Page.UV_ON) SignColors.CautionYellow else Color(0xFF640014) } else Color(0xFFFF8196), emphasized = integrated && sign.page == Page.UV_ON)
+        Spacer(Modifier.width(u(20)))
+        BatteryIndicator(state, if (integrated) ink else null)
+        Spacer(Modifier.width(u(24)))
+        Button(onClick = { menuOpen = true }, shape = RoundedCornerShape(u(12)),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF234B69), contentColor = SignColors.White),
+            border = BorderStroke(1.dp, Color(0xFF54758D)), modifier = Modifier.height(u(48))) {
+            Text("☰  Menu", fontSize = t(20))
+        }
+    }
+    if (menuOpen) RobotMenuOverlay(state, sign, onEngineering, onExit) { menuOpen = false }
+}
+
+@Composable
+private fun RobotMenuOverlay(state: AgentState?, sign: Sign, onEngineering: () -> Unit, onExit: () -> Unit, onDismiss: () -> Unit) {
+    val dispatch=LocalMenuActions.current
+    val progress = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    fun dismissThen(action: () -> Unit) {
+        if (closing) return
+        closing = true
+        scope.launch { progress.animateTo(0f, tween(170)); onDismiss(); action() }
+    }
+    Dialog(onDismissRequest = { dismissThen {} }, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        val view = LocalView.current
+        DisposableEffect(view) {
+            (view.parent as? DialogWindowProvider)?.window?.insetsController?.hide(android.view.WindowInsets.Type.systemBars())
+            onDispose {}
+        }
+        LaunchedEffect(Unit) { progress.animateTo(1f, tween(230)) }
+        CompositionLocalProvider(LocalMenuActions provides {action -> dismissThen {dispatch(action)}}) {
+            RobotMenuLayer(state, sign, progress.value,
+                onEngineering = { dismissThen(onEngineering) }, onExit = { dismissThen(onExit) }, onDismiss = { dismissThen {} })
+        }
+    }
+}
+
+/** The same layer is used by the native dialog and the targeted screen renders. */
+@Composable
+internal fun RobotMenuLayer(state: AgentState?, sign: Sign, progress: Float = 1f,
+    onEngineering: () -> Unit, onExit: () -> Unit, onDismiss: () -> Unit) {
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = .55f * progress)).clickable(onClick = onDismiss))
+        Surface(color = MenuSurface, shadowElevation = 18.dp,
+            shape = RoundedCornerShape(topStart = u(24), bottomStart = u(24)),
+            border = BorderStroke(1.dp, MenuLine),
+            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(u(440))
+                .graphicsLayer { translationX = size.width * (1f - progress) }
+                .pointerInput(Unit) { detectTapGestures(onTap = {}) }) {
+            RobotMenuContent(state, sign, onEngineering, onExit, onDismiss)
+        }
+    }
+}
+
+/** A committed-width control sheet, with a single readable health summary. */
+@Composable
+internal fun RobotMenuContent(state: AgentState?, sign: Sign, onEngineering: () -> Unit, onExit: () -> Unit, onDismiss: () -> Unit) {
+    val severity = menuSeverity(state)
+    val statusColor = when (severity) {
+        MenuSeverity.NORMAL -> Color(0xFF70DDA6)
+        MenuSeverity.ATTENTION -> Color(0xFFFFB85C)
+        MenuSeverity.FAULT -> Color(0xFFFF8196)
+    }
+    val warning = sign.level in setOf(Level.CAUTION, Level.WARNING, Level.DANGER, Level.STOP)
+    val dispatch=LocalMenuActions.current
+    Column(Modifier.fillMaxSize().padding(horizontal=u(28),vertical=u(16))) {
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text(state?.rosHostname ?: "UVC ROBOT",color=SignColors.White,fontSize=t(20),lineHeight=t(26),fontWeight=FontWeight.Medium,
+                modifier=Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
+            TextButton(onClick=onDismiss,contentPadding=PaddingValues(0.dp),modifier=Modifier.size(u(48)).semantics {contentDescription="Close menu"}) {
+                Canvas(Modifier.size(u(22))) {
+                    val red=Color(0xFFFF8196);val stroke=size.width*.09f
+                    drawLine(red,Offset(size.width*.2f,size.height*.2f),Offset(size.width*.8f,size.height*.8f),stroke,StrokeCap.Round)
+                    drawLine(red,Offset(size.width*.8f,size.height*.2f),Offset(size.width*.2f,size.height*.8f),stroke,StrokeCap.Round)
+                }
+            }
+        }
+        Spacer(Modifier.height(u(12)))
+        Row(Modifier.fillMaxWidth().height(u(56)).background(Color(0xFF20445F),RoundedCornerShape(u(12)))
+            .clickable(enabled=!warning,onClick=onEngineering).padding(horizontal=u(16)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(u(10))) {
+            MenuGlyph("gear",SignColors.White)
+            Text("STATUS",color=SignColors.White,fontSize=t(17),fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+            if(severity!=MenuSeverity.NORMAL) AlertSymbol(Modifier.size(u(22)),triangle=statusColor,mark=MenuSurface)
+            else Box(Modifier.size(u(9)).background(statusColor,CircleShape))
+            Text(if(severity==MenuSeverity.NORMAL) "Normal" else "Attention",color=statusColor,fontSize=t(17),fontWeight=FontWeight.Medium)
+        }
+        Spacer(Modifier.height(u(16)))
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(u(12))) {
+            MenuGridTile("Connect phone","phone",Modifier.weight(1f),!warning) {dispatch(MenuAction.PHONE)}
+            MenuGridTile("Wi-Fi","wifi",Modifier.weight(1f),!warning) {dispatch(MenuAction.WIFI)}
+        }
+        Spacer(Modifier.height(u(12)))
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(u(12))) {
+            MenuGridTile("Routines","list",Modifier.weight(1f),!warning) {dispatch(MenuAction.ROUTINES)}
+            MenuGridTile("Select map","map",Modifier.weight(1f),!warning) {dispatch(MenuAction.MAPS)}
+        }
+        Spacer(Modifier.weight(1f))
+        Button(onClick={dispatch(MenuAction.CHARGER)},enabled=!warning,shape=RoundedCornerShape(u(16)),
+            colors=ButtonDefaults.buttonColors(containerColor=SignColors.CalmGreen,contentColor=SignColors.Ink),modifier=Modifier.fillMaxWidth().height(u(60))) {
+            MenuGlyph("bolt",if(warning) MenuMuted else SignColors.Ink,26);Spacer(Modifier.width(u(12)));Text("Go to charger",fontSize=t(20),fontWeight=FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(u(8)))
+        OutlinedButton(onClick=onExit,shape=RoundedCornerShape(u(14)),border=BorderStroke(1.dp,MenuLine),
+            modifier=Modifier.fillMaxWidth().height(u(56))) {
+            MenuGlyph("exit",Color(0xFFFF8196),24);Spacer(Modifier.width(u(12)));Text("Exit app",color=SignColors.White,fontSize=t(19))
+        }
+    }
+}
+
+@Composable private fun MenuGridTile(label:String,icon:String,modifier:Modifier,enabled:Boolean,onClick:()->Unit) {
+    val ink=if(enabled) SignColors.White else MenuMuted.copy(alpha=.5f)
+    Surface(onClick=onClick,enabled=enabled,color=Color(0xFF20445F),shape=RoundedCornerShape(u(16)),
+        border=BorderStroke(1.dp,MenuLine),modifier=modifier.height(u(112))) {
+        Column(Modifier.fillMaxSize().padding(horizontal=u(10)),horizontalAlignment=Alignment.CenterHorizontally,
+            verticalArrangement=Arrangement.spacedBy(u(12),Alignment.CenterVertically)) {
+            MenuGlyph(icon,ink,28)
+            Text(label,color=ink,fontSize=t(19),fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=1)
+        }
+    }
+}
+
+@Composable private fun MenuGlyph(kind:String,color:Color,iconSize:Int=22) {
+    Canvas(Modifier.size(u(iconSize))) {
+        val w=size.width;val h=size.height;val stroke=w*.075f
+        fun line(x:Float,y:Float,x2:Float,y2:Float)=drawLine(color,Offset(w*x,h*y),Offset(w*x2,h*y2),stroke,StrokeCap.Round)
+        when(kind) {
+            "gear" -> {
+                // Eight broad teeth and a clear hub opening, rather than radial spokes.
+                val cog=Path().apply {
+                    repeat(8) {tooth ->
+                        val angles=listOf(-22.5,-14.0,-14.0,14.0,14.0,22.5)
+                        val radii=listOf(.34f,.34f,.46f,.46f,.34f,.34f)
+                        angles.forEachIndexed {i,offset ->
+                            val angle=Math.toRadians(tooth*45.0+offset)
+                            val x=w*(.5f+radii[i]*kotlin.math.cos(angle).toFloat())
+                            val y=h*(.5f+radii[i]*kotlin.math.sin(angle).toFloat())
+                            if(tooth==0 && i==0) moveTo(x,y) else lineTo(x,y)
+                        }
+                    }
+                    close()
+                    fillType=androidx.compose.ui.graphics.PathFillType.EvenOdd
+                    addOval(androidx.compose.ui.geometry.Rect(w*.34f,h*.34f,w*.66f,h*.66f))
+                }
+                drawPath(cog,color)
+            }
+            "phone" -> {drawRoundRect(color,Offset(w*.24f,h*.08f),androidx.compose.ui.geometry.Size(w*.52f,h*.84f),androidx.compose.ui.geometry.CornerRadius(w*.07f),style=Stroke(stroke));line(.44f,.8f,.56f,.8f)}
+            "wifi" -> {drawArc(color,215f,110f,false,Offset(w*.04f,h*.16f),androidx.compose.ui.geometry.Size(w*.92f,h*.92f),style=Stroke(stroke,cap=StrokeCap.Round));drawArc(color,215f,110f,false,Offset(w*.24f,h*.4f),androidx.compose.ui.geometry.Size(w*.52f,h*.52f),style=Stroke(stroke,cap=StrokeCap.Round));drawCircle(color,w*.065f,Offset(w*.5f,h*.85f))}
+            "list" -> repeat(3){i->val y=.25f+i*.25f;drawCircle(color,w*.04f,Offset(w*.12f,h*y));line(.3f,y,.9f,y)}
+            "map" -> {line(.08f,.22f,.34f,.1f);line(.34f,.1f,.66f,.24f);line(.66f,.24f,.92f,.1f);line(.08f,.22f,.08f,.9f);line(.08f,.9f,.34f,.76f);line(.34f,.76f,.66f,.9f);line(.66f,.9f,.92f,.76f);line(.92f,.76f,.92f,.1f);line(.34f,.1f,.34f,.76f);line(.66f,.24f,.66f,.9f)}
+            "bolt" -> {val p=Path().apply {moveTo(w*.6f,h*.06f);lineTo(w*.2f,h*.55f);lineTo(w*.48f,h*.55f);lineTo(w*.4f,h*.94f);lineTo(w*.82f,h*.4f);lineTo(w*.54f,h*.4f);close()};drawPath(p,color,style=Stroke(stroke,join=StrokeJoin.Round))}
+            "exit" -> {line(.43f,.15f,.15f,.15f);line(.15f,.15f,.15f,.85f);line(.15f,.85f,.43f,.85f);line(.43f,.5f,.9f,.5f);line(.7f,.3f,.9f,.5f);line(.7f,.7f,.9f,.5f)}
+        }
+    }
+}
+
+@Composable
+private fun BatteryIndicator(state: AgentState?, tint: Color? = null) {
+    val percent = state?.battery?.coerceIn(0, 100)
+    val low = (state?.lowBattery ?: Tuning().lowBatteryDefault).coerceAtLeast(Tuning().lowBatteryFloor)
+    val color = tint ?: when {
+        state?.charging == true -> Color(0xFF70DDA6)
+        percent == null -> SignColors.Grey
+        percent <= (low + 15).coerceAtMost(100) -> Color(0xFFFFB85C)
+        else -> SignColors.White
+    }
+    val fill = if(state?.charging != true && percent != null && percent <= low) Color(0xFFFF5263) else color
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(10))) {
+        Canvas(Modifier.size(u(38), u(22))) {
+            val w = size.width * 0.88f
+            drawRoundRect(color, size = androidx.compose.ui.geometry.Size(w, size.height),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(size.height * 0.15f), style = Stroke(size.height * 0.09f))
+            drawRect(color, topLeft = Offset(size.width * 0.92f, size.height * 0.32f),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.08f, size.height * 0.36f))
+            percent?.let { drawRect(fill, topLeft = Offset(size.width * 0.08f, size.height * 0.16f),
+                size = androidx.compose.ui.geometry.Size(size.width * 0.72f * it / 100f, size.height * 0.68f)) }
+        }
+        if (state?.charging == true) Canvas(Modifier.size(u(14), u(22))) {
+            val bolt = Path().apply {
+                moveTo(size.width * 0.6f, 0f)
+                lineTo(0f, size.height * 0.57f)
+                lineTo(size.width * 0.43f, size.height * 0.57f)
+                lineTo(size.width * 0.3f, size.height)
+                lineTo(size.width, size.height * 0.4f)
+                lineTo(size.width * 0.56f, size.height * 0.4f)
+                close()
+            }
+            drawPath(bolt, color)
+        }
+        Text(percent?.let { "$it%" } ?: "—",
+            color = color, fontSize = t(22), fontWeight = FontWeight.Bold)
+    }
+}
+
+/** A pressed-only text flag. E-stop never changes the body or takes over a destination. */
+@Composable
+private fun EStopIndicator(state: AgentState?, color: Color, emphasized:Boolean=false) {
+    if (state?.estop != true || !state.serialOk || Fault.NO_CORE_DATA.name in state.faults) return
+    val ink=if(emphasized) Color.White else color
+    val flag=if(emphasized) Modifier.background(Color(0xFF191C2C),RoundedCornerShape(u(9))).padding(horizontal=u(10),vertical=u(7)) else Modifier
+    Row(flag,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(u(8))) {
+        Canvas(Modifier.size(u(22)).semantics { contentDescription = "Emergency stop pressed" }) {
+            val hex=Path().apply {
+                for(i in 0 until 6) {
+                    val angle=Math.PI/3*i
+                    val x=center.x+size.width*.46f*kotlin.math.cos(angle).toFloat()
+                    val y=center.y+size.height*.46f*kotlin.math.sin(angle).toFloat()
+                    if(i==0) moveTo(x,y) else lineTo(x,y)
+                }
+                close()
+            }
+            // A fine contrasting edge keeps the red hexagon visible on red UV screens.
+            drawPath(hex,Color(0xFFEF3340))
+            drawPath(hex,ink,style=Stroke(size.width*.065f))
+        }
+        Text("E-STOP PRESSED", color = ink, fontSize = t(if(emphasized)19 else 18), fontWeight = FontWeight.Bold, maxLines = 1)
+    }
+}
+
+/** Home family: the title is the anchor, without a decorative accent consuming space. */
+@Composable
+private fun WelcomeBody(sign: Sign) {
+    if(sign.title == "ROBOT STATUS") {
+        val raw=sign.lines.joinToString(" · ")
+        val parts=raw.split(" · ")
+        val structured=parts.size>=3 && parts[parts.size-2].matches(Regex("\\d+ of \\d+"))
+        Box(Modifier.fillMaxSize().padding(horizontal=u(72),vertical=u(40)),contentAlignment=Alignment.Center) {
+            Column(horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(u(24))) {
+                if(structured) Text(parts.dropLast(2).joinToString(" · "),color=SignColors.Grey,fontSize=t(26),textAlign=TextAlign.Center)
+                val status=if(structured) parts.last() else raw
+                val size=when {status.length>100->38;status.length>65->46;else->64}
+                Text(status.uppercase(),color=SignColors.White,fontSize=t(size),lineHeight=t(size+14),
+                    fontWeight=FontWeight.Medium,textAlign=TextAlign.Center)
+                if(structured) Text(parts[parts.size-2],color=SignColors.CalmGreen,fontSize=t(28),textAlign=TextAlign.Center)
+            }
+        }
+        return
+    }
+    val title = when (sign.page) {
+        Page.STARTING -> "GETTING READY"
+        Page.RUN_DONE -> "RUN COMPLETE"
+        Page.NOT_READY -> "A LITTLE HELP,\nPLEASE"
+        else -> "READY FOR\nDISINFECTION"
+    }
+    val instruction = when (sign.page) {
+        Page.NOT_READY -> "Please contact the operator.\nDetails are available in Menu."
+        Page.READY -> ""
+        else -> ""
+    }
+    Row(Modifier.fillMaxSize().padding(horizontal = u(64), vertical = u(40)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(64))) {
+        if (sign.page == Page.RUN_DONE) CompletionAvatar() else PresenceFace(concerned = sign.page == Page.NOT_READY)
+        Column(Modifier.weight(1f)) {
+            Text(title,color=if(sign.page==Page.RUN_DONE) Color(0xFF67DDE3) else SignColors.White,
+                fontSize=t(if(sign.page==Page.READY)48 else 58),lineHeight=t(if(sign.page==Page.READY)58 else 66),
+                fontWeight=FontWeight.Medium,letterSpacing=t(-1.5))
+            if(sign.page==Page.STARTING) {
+                Spacer(Modifier.height(u(24)))
+                StartupMessage()
+            } else if(instruction.isNotEmpty()) {
+                Spacer(Modifier.height(u(24)))
+                Text(instruction,color=SignColors.Grey,fontSize=t(27),lineHeight=t(38))
+            }
+        }
+    }
+}
+
+/** A brief spring-in completion mark, followed by the usual avatar in the same footprint. */
+@Composable
+private fun CompletionAvatar() {
+    var complete by remember { mutableStateOf(true) }
+    val scale = remember { Animatable(.72f) }
+    val opacity = remember { Animatable(1f) }
+    val avatarOpacity = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        scale.animateTo(1f, spring(dampingRatio = .45f, stiffness = 420f))
+        delay(1900)
+        opacity.animateTo(0f, tween(220))
+        complete = false
+        avatarOpacity.animateTo(1f, tween(220))
+    }
+    Box(Modifier.size(u(328)), contentAlignment = Alignment.Center) {
+        if (complete) Canvas(Modifier.size(u(328)).graphicsLayer {
+            scaleX = scale.value; scaleY = scale.value; alpha = opacity.value
+        }) {
+            val green = Color(0xFF58DF9C)
+            drawCircle(green.copy(alpha = .12f), radius = size.minDimension * .45f)
+            drawCircle(green, radius = size.minDimension * .45f, style = Stroke(size.width * .025f))
+            val tick = Path().apply {
+                moveTo(size.width * .28f, size.height * .51f)
+                lineTo(size.width * .44f, size.height * .67f)
+                lineTo(size.width * .73f, size.height * .34f)
+            }
+            drawPath(tick, green, style = Stroke(size.width * .055f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        } else Box(Modifier.graphicsLayer { alpha = avatarOpacity.value }) { PresenceFace(false) }
+    }
+}
+
+@Composable
+private fun StartupMessage() {
+    val messages=remember { listOf("Checking the connection...", "Please wait a moment...") }
+    var index by remember { mutableIntStateOf(0) }
+    val phase=remember { Animatable(0f) }
+    val distance=with(LocalDensity.current) { u(8).toPx() }
+    LaunchedEffect(Unit) {
+        while(true) {
+            delay(2400)
+            phase.animateTo(-1f,tween(240))
+            index=(index+1)%messages.size
+            phase.snapTo(1f)
+            phase.animateTo(0f,tween(240))
+        }
+    }
+    Box(Modifier.fillMaxWidth().height(u(40)).clipToBounds()) {
+        Text(messages[index],color=SignColors.Grey,fontSize=t(27),lineHeight=t(38),maxLines=1,softWrap=false,
+            modifier=Modifier.graphicsLayer { translationY=phase.value*distance;alpha=1f-abs(phase.value) })
+    }
+}
+
+/** Quiet periodic expression; only the face moves, never the reading surface. */
+@Composable
+private fun PresenceFace(concerned: Boolean) {
+    val motion = rememberInfiniteTransition(label = "presence")
+    val eyes by motion.animateFloat(1f, 1f, infiniteRepeatable(keyframes {
+        durationMillis = 6200
+        1f at 0
+        1f at 4800
+        0.12f at 4900
+        1f at 5050
+        1f at 6200
+    }), label = "blink")
+    val light by motion.animateFloat(0.9f, 1.1f,
+        infiniteRepeatable(tween(4000), RepeatMode.Reverse), label = "light")
+    Canvas(Modifier.size(u(328))) { readyDot(concerned, eyes, light) }
 }
 
 @Composable
 private fun Body(sign: Sign, state: AgentState?) {
-    Row(Modifier.fillMaxSize().padding(horizontal = u(40), vertical = u(20)), verticalAlignment = Alignment.CenterVertically) {
-        Pictogram(sign, Modifier.size(u(230)))
-        Spacer(Modifier.width(u(40)))
+    if (sign.title == "PHONE CONNECTION LOST") { ConnectionLostBody(); return }
+    if (sign.title == "ROBOT NEEDS ATTENTION" || sign.page == Page.NOT_READY) { FaultBody(sign); return }
+    if (sign.page == Page.RUN_DONE) { RunCompleteBody(); return }
+    if (sign.page == Page.TO_CHARGER) { ChargingBody(state); return }
+    if (normalMotion(sign)) { MovingBody(); return }
+    if (immersive(sign)) { ImmersiveWarning(sign); return }
+    if (sign.page in setOf(Page.READY, Page.STARTING, Page.RUN_DONE, Page.NOT_READY)) {
+        WelcomeBody(sign)
+        return
+    }
+    Row(Modifier.fillMaxSize().padding(horizontal = u(36), vertical = u(16)), verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(u(208)).background(Color.White.copy(alpha = 0.04f), RoundedCornerShape(u(32))),
+            contentAlignment = Alignment.Center) { Pictogram(sign, Modifier.size(u(174))) }
+        Spacer(Modifier.width(u(32)))
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.Center) {
-            val titleColor = when (sign.page) {
-                Page.UV_ON -> SignColors.UvViolet
-                Page.READY -> SignColors.CalmGreen
-                else -> SignColors.White
+            val title = when (sign.page) {
+                Page.STARTING -> "Getting ready"
+                Page.READY -> "Ready to help"
+                Page.COUNTDOWN -> if (sign.title.contains("RESUMES")) "UV resumes in" else "UV starts in"
+                Page.TO_CHARGER -> if (sign.big != null) "Moving to charge in" else "Going to charge"
+                else -> sign.title
             }
-            Text(sign.title, color = titleColor, fontSize = t(if (sign.big != null) 54 else 76), fontWeight = FontWeight.Black,
-                lineHeight = t(if (sign.big != null) 58 else 80), maxLines = 2)
+            Text(title, color = if (sign.level == Level.CALM) SignColors.CalmGreen else SignColors.White,
+                fontSize = t(if (sign.big != null) 40 else 58), fontWeight = FontWeight.Bold,
+                lineHeight = t(if (sign.big != null) 44 else 62), maxLines = 2)
             sign.big?.let {
-                Text(it, color = SignColors.White, fontSize = t(140), fontWeight = FontWeight.Black,
-                    style = TextStyle(fontFeatureSettings = "tnum"), lineHeight = t(144), maxLines = 1)
-            }
-            when (sign.page) {
-                Page.PAUSED -> DomeRow(sign.domes)
-                Page.MOVING -> Chevrons()
-                Page.TO_CHARGER -> if (sign.big == null) Chevrons()
-                Page.READY -> ReadyFacts(state)
-                else -> {}
-            }
-            sign.lines.forEachIndexed { i, line ->
-                val first = i == 0
-                Text(line,
-                    color = if (first && sign.page == Page.UV_ON) SignColors.CautionYellow else if (first) SignColors.White
-                        else if (sign.level == Level.STOP) SignColors.White.copy(alpha = 0.85f) else SignColors.Grey,
-                    fontSize = t(if (first && sign.page == Page.UV_ON) 72 else if (first) 44 else 30),
-                    fontWeight = if (first) FontWeight.Black else FontWeight.Medium,
-                    lineHeight = t(if (first && sign.page == Page.UV_ON) 76 else if (first) 50 else 36), maxLines = 2)
-            }
-        }
-    }
-}
-
-/** The pairing code, big enough to read from the phone's distance. */
-@Composable
-private fun BoxScope.PairCodeOverlay(code: String) {
-    Column(Modifier.align(Alignment.TopCenter).padding(top = u(40)).background(SignColors.White, RoundedCornerShape(u(18)))
-        .padding(horizontal = u(48), vertical = u(20)), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text("PAIRING CODE", color = SignColors.Ink, fontSize = t(30), fontWeight = FontWeight.Bold, letterSpacing = t(3))
-        Text(code.chunked(3).joinToString(" "), color = SignColors.Black, fontSize = t(120), fontWeight = FontWeight.Black,
-            style = TextStyle(fontFeatureSettings = "tnum"), lineHeight = t(124), maxLines = 1)
-    }
-}
-
-@Composable
-private fun ReadyFacts(state: AgentState?) {
-    val battery = state?.battery?.let { "Battery $it%" + if (state.charging == true) " · charging" else "" } ?: "Battery —"
-    Text(battery, color = SignColors.White, fontSize = t(40), fontWeight = FontWeight.Bold)
-}
-
-/** The paused page shows which domes saw movement. Names come from [Tuning.domeNames]. */
-@Composable
-private fun DomeRow(mask: Int) {
-    val names = Tuning().domeNames
-    Row(Modifier.padding(vertical = u(12)), horizontalArrangement = Arrangement.spacedBy(u(12))) {
-        for (bit in listOf(0x01, 0x02, 0x04, 0x08)) {
-            val on = mask and bit != 0
-            Box(Modifier.size(width = u(140), height = u(64))
-                .background(if (on) SignColors.WarningOrange else SignColors.Ink, RoundedCornerShape(u(10)))
-                .border(u(2), if (on) SignColors.WarningOrange else SignColors.Grey, RoundedCornerShape(u(10))),
-                contentAlignment = Alignment.Center) {
-                Text(names[bit] ?: "%02X".format(bit), color = if (on) SignColors.Black else SignColors.Grey,
-                    fontSize = t(24), fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
-            }
-        }
-    }
-}
-
-/** Moving: chevrons that sweep slowly, so motion reads at a glance. */
-@Composable
-private fun Chevrons() {
-    val tr = rememberInfiniteTransition(label = "chev")
-    val phase by tr.animateFloat(0f, 3f, infiniteRepeatable(tween(1500, easing = LinearEasing)), label = "p")
-    Row(Modifier.padding(vertical = u(10))) {
-        for (i in 0 until 6) {
-            val lit = ((phase.toInt() + 6 - i) % 3) == 0
-            Canvas(Modifier.size(width = u(60), height = u(70))) {
-                val p = Path().apply {
-                    moveTo(size.width * 0.2f, size.height * 0.1f)
-                    lineTo(size.width * 0.75f, size.height * 0.5f)
-                    lineTo(size.width * 0.2f, size.height * 0.9f)
+                Row(verticalAlignment = Alignment.Bottom) {
+                    Text(it, color = SignColors.White, fontSize = t(if (sign.page == Page.UV_ON) 68 else 92), fontWeight = FontWeight.Bold,
+                        style = TextStyle(fontFeatureSettings = "tnum"), lineHeight = t(if (sign.page == Page.UV_ON) 72 else 96), maxLines = 1)
+                    Text(if (sign.page == Page.UV_ON) " remaining" else " min:sec", color = SignColors.Grey,
+                        fontSize = t(22), modifier = Modifier.padding(bottom = u(10)))
                 }
-                drawPath(p, if (lit) SignColors.CautionYellow else SignColors.CautionYellow.copy(alpha = 0.3f),
-                    style = Stroke(size.width * 0.18f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            Spacer(Modifier.height(u(12)))
+            val lines = when (sign.page) {
+                Page.STARTING -> listOf("Please wait", "Checking the robot connection")
+                Page.READY -> listOf("Start a run from your phone") + sign.lines
+                else -> sign.lines.map { if (it == "Press STOP to keep it here") "Use the physical stop to keep me here" else it }
+            }
+            lines.forEachIndexed { i, line ->
+                Text(line,
+                    color = if (i == 0 && sign.page == Page.UV_ON) SignColors.CautionYellow else if (i == 0 || sign.level == Level.STOP) SignColors.White else SignColors.Grey,
+                    fontSize = t(if (i == 0 && sign.page == Page.UV_ON) 64 else if (i == 0) 36 else 26),
+                    fontWeight = if (i == 0) FontWeight.Bold else FontWeight.Medium,
+                    lineHeight = t(if (i == 0 && sign.page == Page.UV_ON) 68 else if (i == 0) 42 else 32), maxLines = 3)
             }
         }
     }
 }
 
+/** Completion uses the same fixed illustration slot as Home, with a balanced two-line title. */
 @Composable
-private fun BottomBar(state: AgentState?, sign: Sign, onStop: () -> Unit, onEngineering: () -> Unit) {
-    val onRed = sign.level == Level.STOP
-    Row(Modifier.fillMaxWidth().height(u(110)).background(if (onRed) Color(0x33000000) else Color(0xFF0A0D10))
-        .padding(horizontal = u(24), vertical = u(12)), verticalAlignment = Alignment.CenterVertically) {
-        Footer(state, Modifier.weight(1f), onEngineering)
-        Button(onClick = onStop, shape = RoundedCornerShape(u(14)),
-            colors = ButtonDefaults.buttonColors(containerColor = if (onRed) SignColors.White else SignColors.DangerRed,
-                contentColor = if (onRed) SignColors.DangerRed else SignColors.White),
-            contentPadding = PaddingValues(0.dp),
-            modifier = Modifier.size(width = u(240), height = u(86))) {
-            Text("STOP", fontSize = t(46), fontWeight = FontWeight.Black, letterSpacing = t(4))
+private fun RunCompleteBody() {
+    Box(Modifier.fillMaxSize().padding(horizontal=u(40),vertical=u(32)),contentAlignment=Alignment.Center) {
+        Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(u(28))) {
+            CompletionAvatar()
+            Text("RUN\nCOMPLETE",color=Color(0xFF67DDE3),fontSize=t(58),lineHeight=t(68),fontWeight=FontWeight.Medium)
         }
     }
 }
 
-/** Small print. A 3-second press on it opens the engineering view. */
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun Footer(state: AgentState?, modifier: Modifier, onEngineering: () -> Unit) {
-    // The hostname is unique per robot; its last two parts are enough to tell robots apart.
-    val name = state?.rosHostname?.split('-')?.takeLast(2)?.joinToString("-")?.let { "Robot $it" } ?: "Robot"
-    val battery = state?.battery?.let { "Battery $it%" + if (state.charging == true) " charging" else "" } ?: "Battery —"
-    val phone = if (state?.controller != null) "phone connected" else "no phone"
-    val link = if (state?.serialOk == true) null else "no base link"
-    val uv = if (state?.lampsUnlocked == true) null else "UV locked"
-    Text(listOfNotNull(name, battery, phone, link, uv).joinToString("  ·  "),
-        color = SignColors.Grey, fontSize = t(22), maxLines = 1, overflow = TextOverflow.Ellipsis,
-        modifier = modifier.padding(end = u(16)).combinedClickable(onClick = {}, onLongClick = onEngineering))
+private fun ConnectionLostBody() {
+    Row(Modifier.fillMaxSize().padding(horizontal = u(64), vertical = u(40)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(64))) {
+        Canvas(Modifier.size(u(328))) {
+            val muted = Color(0xFF91B1C5)
+            val orange = Color(0xFFFFAD52)
+            val stroke = size.width * .018f
+            drawRoundRect(muted, Offset(size.width * .33f, size.height * .20f),
+                androidx.compose.ui.geometry.Size(size.width * .34f, size.height * .60f),
+                androidx.compose.ui.geometry.CornerRadius(size.width * .035f), style = Stroke(stroke))
+            drawLine(muted,Offset(size.width*.43f,size.height*.26f),Offset(size.width*.57f,size.height*.26f),stroke,StrokeCap.Round)
+            drawCircle(muted,size.width*.012f,Offset(size.width*.5f,size.height*.74f))
+            val prohibition = Path().apply {
+                val center=Offset(size.width*.5f,size.height*.5f);val radius=size.width*.43f
+                addOval(androidx.compose.ui.geometry.Rect(center.x-radius,center.y-radius,center.x+radius,center.y+radius))
+                val d=radius*.7071068f
+                moveTo(center.x-d,center.y+d);lineTo(center.x+d,center.y-d)
+            }
+            drawPath(prohibition,orange,style=Stroke(size.width*.020f,cap=StrokeCap.Round))
+        }
+        Column(Modifier.weight(1f)) {
+            Text("PHONE CONNECTION\nLOST",color=SignColors.White,fontSize=t(44),lineHeight=t(55),fontWeight=FontWeight.Medium)
+            Spacer(Modifier.height(u(24)))
+            Text("RECONNECT YOUR PHONE",color=Color(0xFFFFAD52),fontSize=t(25),lineHeight=t(34),fontWeight=FontWeight.SemiBold)
+        }
+    }
+}
+
+/** One diagnostic visual language for a run fault and an unavailable robot connection. */
+@Composable
+private fun FaultBody(sign: Sign) {
+    val connection = sign.lines.any { it.contains("No data from") || it.contains("No status from") }
+    Row(Modifier.fillMaxSize().padding(horizontal=u(64),vertical=u(40)),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(u(64))) {
+        Canvas(Modifier.size(u(328))) {
+            val amber=Color(0xFFFFAD52)
+            drawCircle(amber.copy(alpha=.08f),radius=size.width*.43f)
+            drawCircle(amber,radius=size.width*.43f,style=Stroke(size.width*.018f))
+            drawLine(amber,Offset(size.width*.5f,size.height*.28f),Offset(size.width*.5f,size.height*.55f),size.width*.045f,StrokeCap.Round)
+            drawCircle(amber,size.width*.024f,Offset(size.width*.5f,size.height*.69f))
+        }
+        Column(Modifier.weight(1f)) {
+            Text(if(connection) "ROBOT CONNECTION\nUNAVAILABLE" else "ROBOT NEEDS\nATTENTION",
+                color=SignColors.White,fontSize=t(44),lineHeight=t(55),fontWeight=FontWeight.Medium)
+            Spacer(Modifier.height(u(22)))
+            Text("OPEN MENU FOR DETAILS",color=Color(0xFFFFAD52),fontSize=t(25),lineHeight=t(34),fontWeight=FontWeight.Medium)
+        }
+    }
+}
+
+/** Charge is a normal operation. Low-battery styling is tied to the trip reason, not the reading. */
+@Composable
+private fun ChargingBody(state: AgentState?) {
+    val lowReturn = Signage.isLowBatteryReturn(state)
+    val orange = Color(0xFFFFAD52)
+    val fluid = if (lowReturn) {
+        val motion = rememberInfiniteTransition(label = "low battery")
+        val alpha by motion.animateFloat(.62f, 1f,
+            infiniteRepeatable(tween(1100, easing = LinearEasing), RepeatMode.Reverse), label = "battery fill")
+        alpha
+    } else 1f
+    Row(Modifier.fillMaxSize().padding(horizontal = u(64), vertical = u(40)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(64))) {
+        Canvas(Modifier.size(u(328))) {
+            if (lowReturn) {
+                val left = size.width * .06f; val top = size.height * .27f
+                val width = size.width * .81f; val height = size.height * .46f
+                val stroke = size.width * .018f
+                drawRoundRect(SignColors.White, Offset(left, top), androidx.compose.ui.geometry.Size(width, height),
+                    androidx.compose.ui.geometry.CornerRadius(size.width * .045f), style = Stroke(stroke))
+                drawRoundRect(SignColors.White, Offset(size.width * .90f, size.height * .42f),
+                    androidx.compose.ui.geometry.Size(size.width * .05f, size.height * .16f), androidx.compose.ui.geometry.CornerRadius(stroke))
+                val inset = size.width * .035f
+                val level = ((state?.battery ?: 15).coerceIn(3, 100)) / 100f
+                drawRoundRect(orange.copy(alpha = fluid), Offset(left + inset, top + inset),
+                    androidx.compose.ui.geometry.Size((width - inset * 2) * level, height - inset * 2),
+                    androidx.compose.ui.geometry.CornerRadius(size.width * .014f))
+            } else {
+                val bolt = Path().apply {
+                    moveTo(size.width * .61f, size.height * .09f)
+                    lineTo(size.width * .23f, size.height * .55f)
+                    lineTo(size.width * .47f, size.height * .55f)
+                    lineTo(size.width * .38f, size.height * .91f)
+                    lineTo(size.width * .79f, size.height * .40f)
+                    lineTo(size.width * .55f, size.height * .40f)
+                    close()
+                }
+                drawPath(bolt, Color(0xFF67DDE3))
+            }
+        }
+        Column(Modifier.weight(1f)) {
+            if (lowReturn) {
+                Text("BATTERY LOW", color = orange, fontSize = t(25), fontWeight = FontWeight.SemiBold, letterSpacing = t(1.5))
+                Spacer(Modifier.height(u(20)))
+            }
+            Text(if (lowReturn) "RETURNING TO\nCHARGE" else "GOING TO\nCHARGE",
+                color = SignColors.White, fontSize = t(52), lineHeight = t(64), fontWeight = FontWeight.Medium)
+        }
+    }
+}
+
+/** Ground-plane arrows project from a vanishing point and approach the viewer. */
+@Composable
+private fun MovingBody() {
+    val motion = rememberInfiniteTransition(label = "approaching motion")
+    val phase by motion.animateFloat(0f, 1f,
+        infiniteRepeatable(tween(2600, easing = LinearEasing), RepeatMode.Restart), label = "depth flow")
+    Box(Modifier.fillMaxSize().padding(horizontal = u(48), vertical = u(24))) {
+        Text("ROBOT MOVING", color = SignColors.White, fontSize = t(34), fontWeight = FontWeight.Medium,
+            modifier = Modifier.align(Alignment.TopCenter).padding(top = u(12)))
+        Canvas(Modifier.align(Alignment.Center).offset(y = u(-12)).size(u(660), u(330)).clipToBounds()) {
+            val cyan = Color(0xFF67DDE3)
+            val horizon = size.height * .04f
+            val focal = size.width * .94f
+            val eyeHeight = .72f
+            fun project(x: Float, z: Float): Offset = Offset(size.width / 2 + focal * x / z, horizon + focal * eyeHeight / z)
+            // Converging, restrained guides reinforce depth rather than a left/right direction.
+            for (side in listOf(-1f, 1f)) drawLine(cyan.copy(alpha = .12f),
+                project(side * .68f, 8f), project(side * .68f, 1.1f), size.width * .002f)
+            // Paint far-to-near so nearer arrow faces naturally occlude the distant ones.
+            val arrows = (0..3).map { ((phase + it / 4f) % 1f) }.sorted()
+            for (travel in arrows) {
+                val z = 8f - travel * 6.4f
+                val fadeIn = (travel / .14f).coerceIn(0f, 1f)
+                val fadeOut = ((1f - travel) / .14f).coerceIn(0f, 1f)
+                val alpha = fadeIn * fadeOut
+                val vertices = listOf(-.46f to z, -.17f to z, -.17f to (z + .95f),
+                    .17f to (z + .95f), .17f to z, .46f to z, 0f to (z - .60f))
+                val points = vertices.map { (x, depth) -> project(x, depth) }
+                val thickness = size.height * .035f / z
+                val side = Path().apply {
+                    points.forEachIndexed { i, pt -> if (i == 0) moveTo(pt.x, pt.y + thickness) else lineTo(pt.x, pt.y + thickness) }
+                    close()
+                }
+                drawPath(side, Color(0xFF21899F).copy(alpha = alpha))
+                val face = Path().apply {
+                    points.forEachIndexed { i, pt -> if (i == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y) }
+                    close()
+                }
+                drawPath(face, cyan.copy(alpha = alpha))
+                // Bright near-facing edges make the arrow heads feel raised from the plane.
+                val edge = Path().apply {
+                    moveTo(points[5].x, points[5].y)
+                    lineTo(points[6].x, points[6].y)
+                    lineTo(points[0].x, points[0].y)
+                }
+                drawPath(edge, SignColors.White.copy(alpha = alpha),
+                    style = Stroke(size.width * .016f / z, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+        }
+        Text("KEEP CLEAR", color = Color(0xFF67DDE3), fontSize = t(58), lineHeight = t(68), fontWeight = FontWeight.Bold,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = u(12)))
+    }
+}
+
+/** Full-view countdown/UV states, with one stable central time anchor. */
+@Composable
+private fun ImmersiveWarning(sign: Sign) {
+    val live=sign.page==Page.UV_ON
+    val fg=if(live) SignColors.White else SignColors.Black
+    Box(Modifier.fillMaxSize().padding(horizontal=u(48),vertical=u(24))) {
+        if(sign.page==Page.PAUSED) {
+            val pulse=remember { Animatable(1f) }
+            // Two slow pulses draw attention without sustained blinking or disappearing text.
+            LaunchedEffect(Unit) { repeat(2) { pulse.animateTo(.75f,tween(1200));pulse.animateTo(1f,tween(1200)) } }
+            Row(Modifier.align(Alignment.Center).offset(y = u(-30)),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(32))) {
+                Column(Modifier.width(u(700)), horizontalAlignment = Alignment.Start) {
+                    Text("UV PAUSED", color = fg, fontSize = t(36), lineHeight = t(44), fontWeight = FontWeight.Bold)
+                    Spacer(Modifier.height(u(20)))
+                    Text("MOVEMENT DETECTED", color = fg.copy(alpha = pulse.value), fontSize = t(60),
+                        lineHeight = t(72), fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
+                }
+                Canvas(Modifier.size(u(96))) {
+                    drawCircle(fg,style=Stroke(size.width*.055f))
+                    val w=size.width*.11f; val h=size.height*.38f
+                    drawRoundRect(fg,Offset(size.width*.32f,size.height*.31f),androidx.compose.ui.geometry.Size(w,h),androidx.compose.ui.geometry.CornerRadius(w*.2f))
+                    drawRoundRect(fg,Offset(size.width*.57f,size.height*.31f),androidx.compose.ui.geometry.Size(w,h),androidx.compose.ui.geometry.CornerRadius(w*.2f))
+                }
+            }
+            Text("LEAVE THE ROOM", color = fg, fontSize = t(38), fontWeight = FontWeight.Medium,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = u(32)), textAlign = TextAlign.Center)
+        } else {
+            Row(Modifier.align(Alignment.TopCenter).padding(top=u(12)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(u(16))) {
+                Pictogram(sign,Modifier.size(u(80)))
+                Text(if(live) "UV LIGHT ON" else sign.title,color=fg,fontSize=t(34),fontWeight=FontWeight.Bold)
+            }
+            val timer=sign.big ?: "0:00"
+            val minutes=timer.substringBefore(':');val seconds=timer.substringAfter(':',"00")
+            val number=buildAnnotatedString {
+                withStyle(SpanStyle(color=if(minutes=="0") fg.copy(alpha=.75f) else fg)) { append(minutes) }
+                append(":");append(seconds)
+            }
+            Column(Modifier.align(Alignment.Center).offset(y=u(-36)),horizontalAlignment=Alignment.CenterHorizontally) {
+                Text(number,color=fg,fontSize=t(180),lineHeight=t(190),fontWeight=FontWeight.Bold,
+                    style=TextStyle(fontFeatureSettings="tnum"),maxLines=1,softWrap=false)
+            }
+            if (live) Text("STAY OUT", color = SignColors.CautionYellow, fontSize = t(58), fontWeight = FontWeight.Black,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = u(80)))
+            Text(if(live) "UV LIGHT HARMS EYES AND SKIN" else if (sign.title == "UV LIGHT RESUMES IN") "LEAVE THE ROOM" else "LEAVE THE ROOM NOW",color=fg,
+                fontSize=t(if(live)28 else 38),fontWeight=FontWeight.Bold,
+                modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=u(12)),textAlign=TextAlign.Center)
+        }
+    }
+}
+
+/** The live code and expired-code action share one focal position and one bottom instruction. */
+@Composable
+private fun PairingBody(code: String?, sign: Sign, onRefresh: () -> Unit) {
+    val cyan=Color(0xFF67DDE3)
+    Box(Modifier.fillMaxSize().padding(horizontal=u(48),vertical=u(24))) {
+        if(code!=null) {
+            Box(Modifier.align(Alignment.Center).offset(y=u(-36)).size(u(690),u(200)),contentAlignment=Alignment.Center) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val color=cyan.copy(alpha=.55f);val len=size.height*.18f;val w=size.width;val h=size.height;val stroke=size.height*.014f
+                    for((x,y,dx,dy) in listOf(listOf(0f,0f,1f,1f),listOf(w,0f,-1f,1f),listOf(0f,h,1f,-1f),listOf(w,h,-1f,-1f))) {
+                        drawLine(color,Offset(x+dx*len,y),Offset(x,y),stroke,StrokeCap.Round)
+                        drawLine(color,Offset(x,y),Offset(x,y+dy*len),stroke,StrokeCap.Round)
+                    }
+                }
+                Text("PAIRING CODE",color=SignColors.Grey,fontSize=t(18),letterSpacing=t(2),fontWeight=FontWeight.Medium,
+                    modifier=Modifier.align(Alignment.TopCenter).offset(y=u(-34)))
+                Text(code.chunked(3).joinToString(" "),color=SignColors.White,fontSize=t(132),lineHeight=t(160),letterSpacing=t(8),
+                    fontWeight=FontWeight.Medium,style=TextStyle(fontFeatureSettings="tnum"),maxLines=1,softWrap=false)
+            }
+        } else {
+            Column(Modifier.align(Alignment.Center).offset(y=u(-30)),horizontalAlignment=Alignment.CenterHorizontally) {
+                Text("CODE EXPIRED",color=Color(0xFFFFAD52),fontSize=t(23),fontWeight=FontWeight.SemiBold,letterSpacing=t(2))
+                Spacer(Modifier.height(u(18)))
+                TextButton(onClick=onRefresh,shape=RoundedCornerShape(u(24)),
+                    colors=ButtonDefaults.textButtonColors(containerColor=Color.Transparent),
+                    modifier=Modifier.size(u(260),u(220))) {
+                    Column(horizontalAlignment=Alignment.CenterHorizontally) {
+                        Canvas(Modifier.size(u(132))) {
+                            val stroke=size.width*.055f;val inset=size.width*.16f
+                            drawArc(cyan,-90f,300f,false,Offset(inset,inset),androidx.compose.ui.geometry.Size(size.width-2*inset,size.height-2*inset),style=Stroke(stroke,cap=StrokeCap.Round))
+                            val angle=Math.toRadians(210.0);val radius=size.width*.34f
+                            val end=Offset(size.width*.5f+kotlin.math.cos(angle).toFloat()*radius,size.height*.5f+kotlin.math.sin(angle).toFloat()*radius)
+                            val dir=Offset(.5f,-.866f);val normal=Offset(.866f,.5f)
+                            val arrow=Path().apply {
+                                moveTo(end.x+dir.x*stroke*1.7f,end.y+dir.y*stroke*1.7f)
+                                lineTo(end.x-dir.x*stroke*1.7f+normal.x*stroke*1.4f,end.y-dir.y*stroke*1.7f+normal.y*stroke*1.4f)
+                                lineTo(end.x-dir.x*stroke*1.7f-normal.x*stroke*1.4f,end.y-dir.y*stroke*1.7f-normal.y*stroke*1.4f)
+                                close()
+                            }
+                            drawPath(arrow,cyan)
+                        }
+                        Spacer(Modifier.height(u(12)))
+                        Text("REFRESH",color=SignColors.White,fontSize=t(24),fontWeight=FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
+        Text("CONNECT YOUR PHONE",color=cyan,fontSize=t(32),fontWeight=FontWeight.Medium,
+            modifier=Modifier.align(Alignment.BottomCenter).padding(bottom=u(18)))
+    }
 }
 
 // ---- Pictograms, drawn rather than images, so they scale and need no assets ----
@@ -341,9 +955,28 @@ private fun DrawScope.uvOff() {
         strokeWidth = size.width * 0.05f, cap = StrokeCap.Round)
 }
 
-private fun DrawScope.readyDot() {
-    drawCircle(SignColors.CalmGreen.copy(alpha = 0.18f), size.minDimension * 0.46f)
-    drawCircle(SignColors.CalmGreen, size.minDimension * 0.26f)
+private fun DrawScope.readyDot(concerned: Boolean = false, eyes: Float = 1f, light: Float = 1f) {
+    val r = size.minDimension
+    // A quiet optical surface: depth and a precise rim replace the literal smiley disc.
+    drawCircle(Brush.radialGradient(
+        colors = listOf(Color(0xFF245778), Color(0xFF173B58), Color(0xFF0C2337)),
+        center = Offset(center.x - r * 0.16f, center.y - r * 0.2f), radius = r * 0.85f * light), r * 0.46f)
+    drawCircle(SignColors.CalmGreen.copy(alpha = 0.16f), r * 0.46f, style = Stroke(r * 0.003f))
+    drawArc(SignColors.CalmGreen.copy(alpha = 0.45f), 205f, 70f, false,
+        topLeft = Offset(r * 0.04f, r * 0.04f), size = androidx.compose.ui.geometry.Size(r * 0.92f, r * 0.92f),
+        style = Stroke(r * 0.005f, cap = StrokeCap.Round))
+    val eyeY = center.y - r * 0.04f
+    for (x in listOf(center.x - r * 0.16f, center.x + r * 0.16f)) {
+        drawRoundRect(SignColors.CalmGreen, topLeft = Offset(x - r * 0.047f, eyeY - r * 0.016f * eyes),
+            size = androidx.compose.ui.geometry.Size(r * 0.094f, r * 0.032f * eyes),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(r * 0.016f))
+    }
+    if (concerned) drawLine(SignColors.CalmGreen, Offset(center.x - r * 0.055f, center.y + r * 0.13f),
+        Offset(center.x + r * 0.055f, center.y + r * 0.13f), strokeWidth = r * 0.009f, cap = StrokeCap.Round)
+    else drawArc(SignColors.CalmGreen, 25f, 130f, false,
+        topLeft = Offset(center.x - r * 0.085f, center.y + r * 0.075f),
+        size = androidx.compose.ui.geometry.Size(r * 0.17f, r * 0.075f),
+        style = Stroke(r * 0.009f, cap = StrokeCap.Round))
 }
 
 /** The ANSI-style safety alert symbol: a triangle with an exclamation mark. */
