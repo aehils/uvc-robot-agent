@@ -44,6 +44,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.TextButton
 import com.expiation.robotagent.core.Fault
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -182,6 +183,9 @@ private fun SignalBand(word: String, level: Level) {
     }
 }
 
+internal enum class MenuAction { PHONE, WIFI, ROUTINES, CHARGER, MAPS }
+internal val LocalMenuActions=staticCompositionLocalOf<(MenuAction)->Unit> { {} }
+
 private val MenuSurface = Color(0xFF153A55)
 private val MenuMuted = Color(0xFFB0C5D5)
 private val MenuLine = Color(0xFF345970)
@@ -207,7 +211,7 @@ private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit
     Row(Modifier.fillMaxWidth().height(u(72)).background(background).padding(horizontal = u(32)), verticalAlignment = Alignment.CenterVertically) {
         Text("UVC ROBOT", color = if (integrated) ink else SignColors.CalmGreen, fontSize = t(22),
             fontWeight = FontWeight.Bold, letterSpacing = t(3), modifier = Modifier.weight(1f))
-        EStopIndicator(state, if (integrated) { if (sign.page == Page.UV_ON) SignColors.CautionYellow else Color(0xFF640014) } else Color(0xFFFF8196))
+        EStopIndicator(state, if (integrated) { if (sign.page == Page.UV_ON) SignColors.CautionYellow else Color(0xFF640014) } else Color(0xFFFF8196), emphasized = integrated && sign.page == Page.UV_ON)
         Spacer(Modifier.width(u(20)))
         BatteryIndicator(state, if (integrated) ink else null)
         Spacer(Modifier.width(u(24)))
@@ -222,6 +226,7 @@ private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit
 
 @Composable
 private fun RobotMenuOverlay(state: AgentState?, sign: Sign, onEngineering: () -> Unit, onExit: () -> Unit, onDismiss: () -> Unit) {
+    val dispatch=LocalMenuActions.current
     val progress = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     var closing by remember { mutableStateOf(false) }
@@ -237,8 +242,10 @@ private fun RobotMenuOverlay(state: AgentState?, sign: Sign, onEngineering: () -
             onDispose {}
         }
         LaunchedEffect(Unit) { progress.animateTo(1f, tween(230)) }
-        RobotMenuLayer(state, sign, progress.value,
-            onEngineering = { dismissThen(onEngineering) }, onExit = { dismissThen(onExit) }, onDismiss = { dismissThen {} })
+        CompositionLocalProvider(LocalMenuActions provides {action -> dismissThen {dispatch(action)}}) {
+            RobotMenuLayer(state, sign, progress.value,
+                onEngineering = { dismissThen(onEngineering) }, onExit = { dismissThen(onExit) }, onDismiss = { dismissThen {} })
+        }
     }
 }
 
@@ -269,51 +276,93 @@ internal fun RobotMenuContent(state: AgentState?, sign: Sign, onEngineering: () 
         MenuSeverity.FAULT -> Color(0xFFFF8196)
     }
     val warning = sign.level in setOf(Level.CAUTION, Level.WARNING, Level.DANGER, Level.STOP)
-    Column(Modifier.fillMaxSize().padding(horizontal = u(28), vertical = u(24))) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("ROBOT MENU", color = MenuMuted, fontSize = t(14), letterSpacing = t(1.8),
-                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            TextButton(onClick = onDismiss, contentPadding = PaddingValues(0.dp),
-                modifier = Modifier.size(u(48)).semantics { contentDescription = "Close menu" }) {
-                Canvas(Modifier.size(u(24))) {
-                    val red = Color(0xFFFF8196)
-                    drawLine(red, Offset(size.width*.2f,size.height*.2f),Offset(size.width*.8f,size.height*.8f),size.width*.10f,StrokeCap.Round)
-                    drawLine(red, Offset(size.width*.8f,size.height*.2f),Offset(size.width*.2f,size.height*.8f),size.width*.10f,StrokeCap.Round)
+    val dispatch=LocalMenuActions.current
+    Column(Modifier.fillMaxSize().padding(horizontal=u(28),vertical=u(16))) {
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Text(state?.rosHostname ?: "UVC ROBOT",color=SignColors.White,fontSize=t(20),lineHeight=t(26),fontWeight=FontWeight.Medium,
+                modifier=Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis)
+            TextButton(onClick=onDismiss,contentPadding=PaddingValues(0.dp),modifier=Modifier.size(u(48)).semantics {contentDescription="Close menu"}) {
+                Canvas(Modifier.size(u(22))) {
+                    val red=Color(0xFFFF8196);val stroke=size.width*.09f
+                    drawLine(red,Offset(size.width*.2f,size.height*.2f),Offset(size.width*.8f,size.height*.8f),stroke,StrokeCap.Round)
+                    drawLine(red,Offset(size.width*.8f,size.height*.2f),Offset(size.width*.2f,size.height*.8f),stroke,StrokeCap.Round)
                 }
             }
         }
-        Spacer(Modifier.height(u(20)))
-        Text(state?.rosHostname ?: "Robot status", color = SignColors.White, fontSize = t(23), lineHeight = t(31),
-            fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Spacer(Modifier.height(u(32)))
-        Row(Modifier.fillMaxWidth().background(Color(0xFF20445F),RoundedCornerShape(u(14)))
-            .clickable(enabled = !warning, onClick = onEngineering).padding(horizontal = u(18), vertical = u(20)),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(10))) {
-            Text("STATUS", color = SignColors.White, fontSize = t(17), fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-            if (severity != MenuSeverity.NORMAL) AlertSymbol(Modifier.size(u(22)), triangle = statusColor, mark = MenuSurface)
-            Box(Modifier.size(u(9)).background(statusColor,CircleShape))
-            Text(when(severity) { MenuSeverity.NORMAL -> "Normal"; MenuSeverity.ATTENTION -> "Attention"; MenuSeverity.FAULT -> "Fault" },
-                color = statusColor,fontSize = t(18),fontWeight = FontWeight.Medium)
-            if (!warning) Text("›", color = MenuMuted, fontSize = t(26))
+        Spacer(Modifier.height(u(12)))
+        Row(Modifier.fillMaxWidth().height(u(56)).background(Color(0xFF20445F),RoundedCornerShape(u(12)))
+            .clickable(enabled=!warning,onClick=onEngineering).padding(horizontal=u(16)),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(u(10))) {
+            MenuGlyph("gear",SignColors.White)
+            Text("STATUS",color=SignColors.White,fontSize=t(17),fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f))
+            if(severity!=MenuSeverity.NORMAL) AlertSymbol(Modifier.size(u(22)),triangle=statusColor,mark=MenuSurface)
+            else Box(Modifier.size(u(9)).background(statusColor,CircleShape))
+            Text(if(severity==MenuSeverity.NORMAL) "Normal" else "Attention",color=statusColor,fontSize=t(17),fontWeight=FontWeight.Medium)
+        }
+        Spacer(Modifier.height(u(16)))
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(u(12))) {
+            MenuGridTile("Connect phone","phone",Modifier.weight(1f),!warning) {dispatch(MenuAction.PHONE)}
+            MenuGridTile("Wi-Fi","wifi",Modifier.weight(1f),!warning) {dispatch(MenuAction.WIFI)}
+        }
+        Spacer(Modifier.height(u(12)))
+        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(u(12))) {
+            MenuGridTile("Routines","list",Modifier.weight(1f),!warning) {dispatch(MenuAction.ROUTINES)}
+            MenuGridTile("Select map","map",Modifier.weight(1f),!warning) {dispatch(MenuAction.MAPS)}
         }
         Spacer(Modifier.weight(1f))
-        HorizontalDivider(color = MenuLine)
-        Spacer(Modifier.height(u(24)))
-        Button(onClick = onExit, shape = RoundedCornerShape(u(14)),
-            colors = ButtonDefaults.buttonColors(containerColor = SignColors.CalmGreen, contentColor = SignColors.Ink),
-            contentPadding = PaddingValues(horizontal = u(18), vertical = u(16)),
-            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-            Canvas(Modifier.size(u(22))) {
-                val c=SignColors.Ink;val stroke=size.width*.085f
-                drawLine(c,Offset(size.width*.43f,size.height*.16f),Offset(size.width*.16f,size.height*.16f),stroke,StrokeCap.Round)
-                drawLine(c,Offset(size.width*.16f,size.height*.16f),Offset(size.width*.16f,size.height*.84f),stroke,StrokeCap.Round)
-                drawLine(c,Offset(size.width*.16f,size.height*.84f),Offset(size.width*.43f,size.height*.84f),stroke,StrokeCap.Round)
-                drawLine(c,Offset(size.width*.43f,size.height*.5f),Offset(size.width*.88f,size.height*.5f),stroke,StrokeCap.Round)
-                drawLine(c,Offset(size.width*.7f,size.height*.32f),Offset(size.width*.88f,size.height*.5f),stroke,StrokeCap.Round)
-                drawLine(c,Offset(size.width*.7f,size.height*.68f),Offset(size.width*.88f,size.height*.5f),stroke,StrokeCap.Round)
+        Button(onClick={dispatch(MenuAction.CHARGER)},enabled=!warning,shape=RoundedCornerShape(u(16)),
+            colors=ButtonDefaults.buttonColors(containerColor=SignColors.CalmGreen,contentColor=SignColors.Ink),modifier=Modifier.fillMaxWidth().height(u(60))) {
+            MenuGlyph("bolt",if(warning) MenuMuted else SignColors.Ink,26);Spacer(Modifier.width(u(12)));Text("Go to charger",fontSize=t(20),fontWeight=FontWeight.SemiBold)
+        }
+        Spacer(Modifier.height(u(8)))
+        OutlinedButton(onClick=onExit,shape=RoundedCornerShape(u(14)),border=BorderStroke(1.dp,MenuLine),
+            modifier=Modifier.fillMaxWidth().height(u(56))) {
+            MenuGlyph("exit",Color(0xFFFF8196),24);Spacer(Modifier.width(u(12)));Text("Exit app",color=SignColors.White,fontSize=t(19))
+        }
+    }
+}
+
+@Composable private fun MenuGridTile(label:String,icon:String,modifier:Modifier,enabled:Boolean,onClick:()->Unit) {
+    val ink=if(enabled) SignColors.White else MenuMuted.copy(alpha=.5f)
+    Surface(onClick=onClick,enabled=enabled,color=Color(0xFF20445F),shape=RoundedCornerShape(u(16)),
+        border=BorderStroke(1.dp,MenuLine),modifier=modifier.height(u(112))) {
+        Column(Modifier.fillMaxSize().padding(horizontal=u(10)),horizontalAlignment=Alignment.CenterHorizontally,
+            verticalArrangement=Arrangement.spacedBy(u(12),Alignment.CenterVertically)) {
+            MenuGlyph(icon,ink,28)
+            Text(label,color=ink,fontSize=t(19),fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=1)
+        }
+    }
+}
+
+@Composable private fun MenuGlyph(kind:String,color:Color,iconSize:Int=22) {
+    Canvas(Modifier.size(u(iconSize))) {
+        val w=size.width;val h=size.height;val stroke=w*.075f
+        fun line(x:Float,y:Float,x2:Float,y2:Float)=drawLine(color,Offset(w*x,h*y),Offset(w*x2,h*y2),stroke,StrokeCap.Round)
+        when(kind) {
+            "gear" -> {
+                // Eight broad teeth and a clear hub opening, rather than radial spokes.
+                val cog=Path().apply {
+                    repeat(8) {tooth ->
+                        val angles=listOf(-22.5,-14.0,-14.0,14.0,14.0,22.5)
+                        val radii=listOf(.34f,.34f,.46f,.46f,.34f,.34f)
+                        angles.forEachIndexed {i,offset ->
+                            val angle=Math.toRadians(tooth*45.0+offset)
+                            val x=w*(.5f+radii[i]*kotlin.math.cos(angle).toFloat())
+                            val y=h*(.5f+radii[i]*kotlin.math.sin(angle).toFloat())
+                            if(tooth==0 && i==0) moveTo(x,y) else lineTo(x,y)
+                        }
+                    }
+                    close()
+                    fillType=androidx.compose.ui.graphics.PathFillType.EvenOdd
+                    addOval(androidx.compose.ui.geometry.Rect(w*.34f,h*.34f,w*.66f,h*.66f))
+                }
+                drawPath(cog,color)
             }
-            Spacer(Modifier.width(u(12)))
-            Text("Exit app",fontSize=t(20),fontWeight=FontWeight.SemiBold)
+            "phone" -> {drawRoundRect(color,Offset(w*.24f,h*.08f),androidx.compose.ui.geometry.Size(w*.52f,h*.84f),androidx.compose.ui.geometry.CornerRadius(w*.07f),style=Stroke(stroke));line(.44f,.8f,.56f,.8f)}
+            "wifi" -> {drawArc(color,215f,110f,false,Offset(w*.04f,h*.16f),androidx.compose.ui.geometry.Size(w*.92f,h*.92f),style=Stroke(stroke,cap=StrokeCap.Round));drawArc(color,215f,110f,false,Offset(w*.24f,h*.4f),androidx.compose.ui.geometry.Size(w*.52f,h*.52f),style=Stroke(stroke,cap=StrokeCap.Round));drawCircle(color,w*.065f,Offset(w*.5f,h*.85f))}
+            "list" -> repeat(3){i->val y=.25f+i*.25f;drawCircle(color,w*.04f,Offset(w*.12f,h*y));line(.3f,y,.9f,y)}
+            "map" -> {line(.08f,.22f,.34f,.1f);line(.34f,.1f,.66f,.24f);line(.66f,.24f,.92f,.1f);line(.08f,.22f,.08f,.9f);line(.08f,.9f,.34f,.76f);line(.34f,.76f,.66f,.9f);line(.66f,.9f,.92f,.76f);line(.92f,.76f,.92f,.1f);line(.34f,.1f,.34f,.76f);line(.66f,.24f,.66f,.9f)}
+            "bolt" -> {val p=Path().apply {moveTo(w*.6f,h*.06f);lineTo(w*.2f,h*.55f);lineTo(w*.48f,h*.55f);lineTo(w*.4f,h*.94f);lineTo(w*.82f,h*.4f);lineTo(w*.54f,h*.4f);close()};drawPath(p,color,style=Stroke(stroke,join=StrokeJoin.Round))}
+            "exit" -> {line(.43f,.15f,.15f,.15f);line(.15f,.15f,.15f,.85f);line(.15f,.85f,.43f,.85f);line(.43f,.5f,.9f,.5f);line(.7f,.3f,.9f,.5f);line(.7f,.7f,.9f,.5f)}
         }
     }
 }
@@ -358,9 +407,11 @@ private fun BatteryIndicator(state: AgentState?, tint: Color? = null) {
 
 /** A pressed-only text flag. E-stop never changes the body or takes over a destination. */
 @Composable
-private fun EStopIndicator(state: AgentState?, color: Color) {
+private fun EStopIndicator(state: AgentState?, color: Color, emphasized:Boolean=false) {
     if (state?.estop != true || !state.serialOk || Fault.NO_CORE_DATA.name in state.faults) return
-    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(u(8))) {
+    val ink=if(emphasized) Color.White else color
+    val flag=if(emphasized) Modifier.background(Color(0xFF191C2C),RoundedCornerShape(u(9))).padding(horizontal=u(10),vertical=u(7)) else Modifier
+    Row(flag,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(u(8))) {
         Canvas(Modifier.size(u(22)).semantics { contentDescription = "Emergency stop pressed" }) {
             val hex=Path().apply {
                 for(i in 0 until 6) {
@@ -373,9 +424,9 @@ private fun EStopIndicator(state: AgentState?, color: Color) {
             }
             // A fine contrasting edge keeps the red hexagon visible on red UV screens.
             drawPath(hex,Color(0xFFEF3340))
-            drawPath(hex,color,style=Stroke(size.width*.055f))
+            drawPath(hex,ink,style=Stroke(size.width*.065f))
         }
-        Text("E-STOP PRESSED", color = color, fontSize = t(18), fontWeight = FontWeight.Bold, maxLines = 1)
+        Text("E-STOP PRESSED", color = ink, fontSize = t(if(emphasized)19 else 18), fontWeight = FontWeight.Bold, maxLines = 1)
     }
 }
 

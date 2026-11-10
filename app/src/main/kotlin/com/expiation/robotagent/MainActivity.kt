@@ -51,31 +51,50 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun Root(preview: MutableState<String?>, onExit: () -> Unit) {
     val st by AgentHub.state.collectAsStateWithLifecycle()
+    var shortcut by remember { mutableStateOf<MenuAction?>(null) }
     var engineering by remember { mutableStateOf(false) }
     var wifi by remember { mutableStateOf(false) }
     var returnToConnections by remember { mutableStateOf(false) }
+    var settingsRevision by remember { mutableIntStateOf(0) }
+    fun openSettings(connections:Boolean=false) {
+        shortcut=null;wifi=false;returnToConnections=connections;settingsRevision++;engineering=true
+    }
     val p = preview.value
     val publicWarning = com.expiation.robotagent.core.Signage.interruptsNavigation(st)
     // A real warning must remain visible even during setup or a sample preview.
     LaunchedEffect(publicWarning) {
-        if (publicWarning) { engineering = false; wifi = false; preview.value = null }
+        if (publicWarning) { shortcut=null; engineering = false; wifi = false; preview.value = null }
     }
+    CompositionLocalProvider(LocalMenuActions provides {action->
+        if(preview.value==null) {
+            engineering=false;wifi=false;shortcut=null
+            when(action) {
+                MenuAction.PHONE->openSettings(true)
+                MenuAction.WIFI->{returnToConnections=true;wifi=true}
+                else->shortcut=action
+            }
+        }
+    }) {
     when {
         publicWarning -> Signboard(st, onExit = onExit)
-        wifi -> RobotToolsShell(st, onEngineering = { wifi = false; engineering = true }, onExit = onExit) {
+        shortcut!=null -> RobotToolsShell(st,onEngineering={openSettings()},onExit=onExit) {
+            QuickActionScreen(shortcut!!,onDone={shortcut=null})
+        }
+        wifi -> RobotToolsShell(st, onEngineering = {openSettings()}, onExit = onExit) {
             WifiSetupScreen(onDone = { wifi = false; engineering = true })
         }
-        engineering -> RobotToolsShell(st, onEngineering = {}, onExit = onExit) {
-            Screen(onDone = { engineering = false }, onPreview = { preview.value = "cycle"; engineering = false },
-                onWifi = { returnToConnections = true; wifi = true; engineering = false }, initialPage = if(returnToConnections) ToolsPage.CONNECTIONS else ToolsPage.OVERVIEW)
+        engineering -> RobotToolsShell(st, onEngineering = {openSettings()}, onExit = onExit) {
+            key(settingsRevision) { Screen(onDone = { engineering = false }, onPreview = { preview.value = "cycle"; engineering = false },
+                onWifi = { returnToConnections = true; wifi = true; engineering = false }, initialPage = if(returnToConnections) ToolsPage.CONNECTIONS else ToolsPage.OVERVIEW) }
         }
         p != null -> PreviewBoard(p, onEnd = { preview.value = null }, onExit = onExit)
         else -> {
             val code by AgentHub.pairCode.collectAsStateWithLifecycle()
             val expired by AgentHub.pairExpired.collectAsStateWithLifecycle()
             Signboard(st, pairCode = code, pairExpired = expired, onPairRefresh = { AgentHub.showPairCode() },
-                onEngineering = { returnToConnections = false; engineering = true }, onExit = onExit)
+                onEngineering = {openSettings()}, onExit = onExit)
         }
+    }
     }
 }
 

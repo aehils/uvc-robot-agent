@@ -111,7 +111,7 @@ internal fun RobotSettings(data:ToolsData,actions:ToolsActions,onDone:()->Unit,o
  ToolScroll {
   Text(when {st==null->"Connecting to robot…";st.serialOk!=true->"Robot unavailable";faults.isNotEmpty()->"Something needs attention";else->"Robot connected"},
    color=if(faults.isNotEmpty()) ToolsColors.Amber else Color.White,fontSize=34.sp,fontWeight=FontWeight.Medium)
-  Text(if(faults.isNotEmpty()) faults.joinToString(" · ",transform=::faultText) else if(st?.controller!=null) "Your phone is connected." else "Connect your phone to get started.",color=ToolsColors.Muted,fontSize=19.sp,lineHeight=28.sp)
+  Text(if(faults.isNotEmpty()) faults.joinToString(" · ",transform=::faultText) else if(st?.controller==Agent.LOCAL_CONTROLLER) "Routine started on this robot." else if(st?.controller!=null) "Your phone is connected." else "Connect your phone to get started.",color=ToolsColors.Muted,fontSize=19.sp,lineHeight=28.sp)
   Spacer(Modifier.height(10.dp))
   Row(horizontalArrangement=Arrangement.spacedBy(56.dp)) {
    Column(Modifier.weight(1f)) {
@@ -217,7 +217,7 @@ internal fun faultText(name:String)=Fault.entries.firstOrNull {it.name==name}?.t
   Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(40.dp)) {
    Column(Modifier.weight(1f)) {
     Text("Phone",color=Color.White,fontSize=26.sp,fontWeight=FontWeight.Medium)
-    Text(if(data.state?.controller!=null) "Connected" else "No phone connected",color=ToolsColors.Muted,fontSize=19.sp,modifier=Modifier.padding(top=8.dp))
+    Text(if(data.state?.controller==Agent.LOCAL_CONTROLLER) "Routine controlled by this robot" else if(data.state?.controller!=null) "Connected" else "No phone connected",color=ToolsColors.Muted,fontSize=19.sp,modifier=Modifier.padding(top=8.dp))
     data.code?.let {Text("PAIRING CODE",color=ToolsColors.Muted,fontSize=12.sp,letterSpacing=1.5.sp,modifier=Modifier.padding(top=18.dp));Text(it.chunked(3).joinToString(" "),color=ToolsColors.Accent,fontSize=38.sp,fontFamily=FontFamily.Monospace)}
    }
    Button(onClick={requesting=true;actions.pair()},enabled=!requesting,shape=RoundedCornerShape(12.dp),modifier=Modifier.align(Alignment.Top).heightIn(min=52.dp),colors=ButtonDefaults.buttonColors(containerColor=ToolsColors.Accent,contentColor=SignColors.Ink)) {

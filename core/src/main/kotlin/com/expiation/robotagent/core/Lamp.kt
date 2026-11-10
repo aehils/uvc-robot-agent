@@ -21,6 +21,7 @@ enum class Fault(val text: String, val hard: Boolean = true) {
     SENSOR_OFF("The person sensor is off"),
     PERSON("Someone moved nearby", hard = false),
     CHARGE_TRIP("The robot is going to charge"),
+    MAP_CHANGING("A map change is in progress"),
 }
 
 data class Session(

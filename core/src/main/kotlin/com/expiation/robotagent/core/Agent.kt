@@ -160,8 +160,44 @@ class Agent(
         if (worth) addLog(now, false, Messages.mask(text), kind)
     }
 
+    private var localMapUntil=0L
+
+    /** Brief reservation around the navigation computer's asynchronous map change. */
+    fun beginLocalMapChange(now:Long):List<String> {
+        val reasons=localIdleProblems(now)
+        if(reasons.isEmpty()) localMapUntil=now+15_000
+        return reasons
+    }
+    fun finishLocalMapChange(confirmed:Boolean) {
+        if(confirmed) {localMapUntil=0;task.setPoints(emptyList(),null,true)}
+    }
+    private fun localIdleProblems(now:Long):List<String> = when {
+        lamp.session!=null -> listOf("End the UV run before using this action.")
+        lamp.offPending -> listOf("Wait for the lamps to finish switching off.")
+        task.holdsRobot -> listOf("End the current routine first.")
+        charge.active -> listOf("The robot is already going to charge.")
+        motion.moving -> listOf("Wait until the robot is still.")
+        else -> faults(now).filter {it in TRAVEL_BLOCKERS}.map {it.text}
+    }
+    fun requestLocalCharge(now:Long):List<String> {
+        if(!chargeUnlocked) return listOf("Return to charger is not enabled on this robot.")
+        if(core?.charger?.let {it in t.chargingValues}==true) return listOf("The robot is already charging.")
+        val reasons=localIdleProblems(now)
+        if(reasons.isEmpty()) charge.request("Requested on robot",null,now)
+        return reasons
+    }
+    fun startLocalRoutine(id:String,points:List<TaskPoint>,pile:String?,requestId:String,now:Long):Decision {
+        val errors=localIdleProblems(now)
+        if(errors.isNotEmpty()) return Decision(false,errors,requestId)
+        val saved=task.routines.firstOrNull {it.id==id} ?: return Decision(false,listOf("This routine is no longer saved on the robot."),requestId)
+        task.setPoints(points,pile,true)
+        return task.start(saved,LOCAL_CONTROLLER,requestId,robotNow(now))
+    }
+
     fun tick(now: Long) {
         lastNow = now
+        // Locally started routines belong to the running agent, rather than an absent phone.
+        if(task.run!=null && task.controller==LOCAL_CONTROLLER) renewLease(LOCAL_CONTROLLER,now)
         sensor.tick(now)
         val wasRunning = lamp.session != null
         lamp.tick(now, faults(now), sensor.clearForMs(now))
@@ -211,6 +247,7 @@ class Agent(
     /** Everything that stops or refuses lamps right now. */
     fun faults(now: Long): List<Fault> {
         val f = ArrayList<Fault>()
+        if(now<localMapUntil) f+=Fault.MAP_CHANGING
         if (!lampsUnlocked) f += Fault.LOCKED
         if (lastFrameAt.let { it == null || now - it > t.serialSilentMs }) f += Fault.SERIAL_DOWN
         if (lastBoardAt.let { it == null || now - it > t.boardSilentMs }) f += Fault.BOARD_SILENT
@@ -448,7 +485,8 @@ class Agent(
             ((Json.parseOrNull(body) as? Map<*, *>)?.get("hostname") as? String)?.trim()?.takeIf { HOSTNAME.matches(it) }
 
         /** Faults that make a charge trip unsafe or blind. MOVING isn't one: the trip itself moves. */
-        val TRAVEL_BLOCKERS = setOf(Fault.ESTOP, Fault.BUMPER, Fault.CLIFF, Fault.SERIAL_DOWN, Fault.NO_CORE_DATA,
+        const val LOCAL_CONTROLLER="robot-screen"
+        val TRAVEL_BLOCKERS = setOf(Fault.MAP_CHANGING, Fault.ESTOP, Fault.BUMPER, Fault.CLIFF, Fault.SERIAL_DOWN, Fault.NO_CORE_DATA,
             Fault.NO_POSE, Fault.LOST_POSITION, Fault.SENSOR_FAULT)
 
         /** Steady streams: counted, not logged. Same list as phase0_tools/report.py. */

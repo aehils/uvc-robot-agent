@@ -58,3 +58,9 @@ Dry-run `tools/agent.sh` with no robot: `./gradlew -q :core:fakeAgent`, then `AG
 ## Not done yet
 
 Robot checks of auto-charge and Wi-Fi setup (runbook rows AC1–AC5) and of routines (AD1–AD6: what `nav_result` looks like from our robot, and whether `nav_point` pulls off the pile by itself), the phone sending `POST /v1/settings` and showing `charge`, the phone's side of Phase 2 (starting routines on the robot, "Phone away" in the report, showing a run it didn't start), being the home app, and the phone's use of the stream (it polls `GET /v1/state`). The phone pairs and sends its token since 2026-11-09; turn pairing on once it's paired on the robot.
+
+## Robot menu shortcuts
+
+The menu provides Connect phone (pairing/management), Wi-Fi selection, robot-stored routines, Go to charger and Select map. Status, with its gear, opens full robot settings. Map selection uses the navigation computer's saved-map API and confirms the active map; map changes require an idle robot and temporarily block new motion/UV work. Switching maps resets the robot's assumed position to the charging pile, so the operator must verify/set position on the phone.
+
+Locally started routines are owned by the running robot agent and renew their own execution lease; phone-started routines retain their phone lease behavior. The existing independent routine/charging movement gates remain. A refused action displays its reason and does not claim to have started. No UV development lock has been restored.
