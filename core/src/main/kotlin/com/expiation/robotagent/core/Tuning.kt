@@ -41,6 +41,8 @@ data class Tuning(
      * refused or off, no routine or charge trip. Pose comes 10/s, docked too [TESTED]. GUESS
      */
     val poseStaleMs: Long = 2_000L,
+    /** The robot screen's map page holds the robot this long after its last word ([Agent.screenDrive]). */
+    val screenDriveLeaseMs: Long = 3_000L,
 
     // core_data{bumper cliff button battery charger} [CODE: SDK example]. At rest: {0 0 1 100 2} [TESTED]
     /** TESTED 2026-11-06: the third field is 1 released, 0 while the e-stop is pressed. */

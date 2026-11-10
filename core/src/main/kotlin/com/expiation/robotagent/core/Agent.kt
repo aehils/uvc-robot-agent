@@ -179,8 +179,48 @@ class Agent(
         task.holdsRobot -> listOf("End the current routine first.")
         charge.active -> listOf("The robot is already going to charge.")
         motion.moving -> listOf("Wait until the robot is still.")
-        else -> faults(now).filter {it in TRAVEL_BLOCKERS}.map {it.text}
+        // The screen's own map page may change maps; nothing else may while it drives.
+        else -> faults(now).filter {it in TRAVEL_BLOCKERS && it!=Fault.SCREEN_DRIVE}.map {it.text}
     }
+
+    private var screenDriveUntil=0L
+    /** The robot screen's map page holds the robot (see [screenDrive]). */
+    fun screenDriving(now:Long):Boolean = now<screenDriveUntil
+
+    /**
+     * The robot screen's map page: call it at least every second while the page is open, and on
+     * every speed command. It holds the robot for the page for [Tuning.screenDriveLeaseMs]
+     * (lamps, routines and charge trips are refused meanwhile, [Fault.SCREEN_DRIVE]) and answers
+     * why driving by hand must not happen right now: empty means the arrows may move the robot.
+     * [leavingCharger]: the page is pulling the robot off its charger, so being docked is fine.
+     * The lease is only taken while nothing else holds the robot.
+     */
+    fun screenDrive(now:Long, leavingCharger:Boolean=false):List<String> {
+        lastNow=now
+        val held=when {
+            lamp.session!=null -> "UV is on. End the run first."
+            lamp.offPending -> "Wait for the lamps to switch off."
+            task.holdsRobot -> "A routine is running. End it first."
+            charge.active -> "The robot is going to charge."
+            trip.goal!=null && !screenDriving(now) -> "The robot is on a trip. Wait for it to finish."
+            else -> null
+        }
+        if(held!=null) {screenDriveUntil=0;return listOf(held)}
+        screenDriveUntil=now+t.screenDriveLeaseMs
+        val c=core.takeIf {coreAt.let {at->at!=null && now-at<=t.coreStaleMs}}
+        val problems=ArrayList<String>()
+        faults(now).filter {it in SCREEN_DRIVE_BLOCKERS}.mapTo(problems) {when(it) {
+            Fault.ESTOP -> "Release the emergency stop."
+            Fault.PERSON -> "Someone moved nearby. Wait until it is clear."
+            Fault.MAP_CHANGING -> "Wait for the map to finish changing."
+            else -> "${it.text}."
+        }}
+        if(c==null && problems.isEmpty()) problems+="No status from the robot's base."
+        if(!leavingCharger && c?.charger?.let {it in t.chargingValues}==true) problems+="On the charger."
+        return problems
+    }
+    /** The page closed: the robot is free again at once. */
+    fun endScreenDrive() {screenDriveUntil=0}
     fun requestLocalCharge(now:Long):List<String> {
         if(!chargeUnlocked) return listOf("Return to charger is not enabled on this robot.")
         if(core?.charger?.let {it in t.chargingValues}==true) return listOf("The robot is already charging.")
@@ -239,6 +279,7 @@ class Agent(
     fun faults(now: Long): List<Fault> {
         val f = ArrayList<Fault>()
         if(now<localMapUntil) f+=Fault.MAP_CHANGING
+        if(now<screenDriveUntil) f+=Fault.SCREEN_DRIVE
         if (!lampsUnlocked) f += Fault.LOCKED
         if (lastFrameAt.let { it == null || now - it > t.serialSilentMs }) f += Fault.SERIAL_DOWN
         if (lastBoardAt.let { it == null || now - it > t.boardSilentMs }) f += Fault.BOARD_SILENT
@@ -511,7 +552,14 @@ class Agent(
         /** Faults that make a charge trip unsafe or blind. MOVING isn't one: the trip itself moves. */
         const val LOCAL_CONTROLLER="robot-screen"
         val TRAVEL_BLOCKERS = setOf(Fault.MAP_CHANGING, Fault.ESTOP, Fault.BUMPER, Fault.CLIFF, Fault.SERIAL_DOWN, Fault.NO_CORE_DATA,
-            Fault.NO_POSE, Fault.LOST_POSITION, Fault.SENSOR_FAULT)
+            Fault.NO_POSE, Fault.LOST_POSITION, Fault.SENSOR_FAULT, Fault.SCREEN_DRIVE)
+
+        /**
+         * What stops the robot screen's arrows. Not MOVING (a held arrow moves it), and not
+         * LOST_POSITION or NO_POSE: driving by hand is how a lost robot is brought back.
+         */
+        val SCREEN_DRIVE_BLOCKERS = setOf(Fault.ESTOP, Fault.BUMPER, Fault.CLIFF, Fault.SERIAL_DOWN, Fault.NO_CORE_DATA,
+            Fault.PERSON, Fault.MAP_CHANGING, Fault.SENSOR_FAULT)
 
         /** Steady streams: counted, not logged. Same list as phase0_tools/report.py. */
         val ROUTINE = setOf(

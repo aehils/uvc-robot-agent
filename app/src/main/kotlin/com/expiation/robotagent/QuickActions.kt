@@ -23,18 +23,31 @@ import java.net.URL
 import java.util.UUID
 
 internal data class RobotMapChoice(val id:String,val name:String)
-internal data class MapChoices(val items:List<RobotMapChoice>,val current:String?)
+internal data class MapChoices(val items:List<RobotMapChoice>,val current:String?,val mapping:Boolean=false)
 internal data class RoutineChoices(val items:List<DisinfectionTask>)
 
-/** Small one-shot requests; never decode or cache map bitmaps or poll the navigation API. */
+/**
+ * Small one-shot requests to the navigation computer. Only the map pages ([MapStudio],
+ * [PointsStudio]) poll it or decode its map image, and only while they are on screen.
+ */
 internal object RobotShortcuts {
- private fun agent():AgentService=AgentHub.service ?: error("The robot agent is not running.")
+ internal fun agent():AgentService=AgentHub.service ?: error("The robot agent is not running.")
  private fun address():String=agent().call {it.rosIp} ?: error("Waiting for the navigation connection. Try again shortly.")
- private fun request(ip:String,path:String,body:String?=null):String {
+ /** The web API for [MapWork]; [quick] gives up fast, for the 20-a-second speed stream. */
+ internal fun nav(quick:Boolean=false):NavHttp=object:NavHttp {
+  private val ip by lazy {address()} // once per use, not once per speed command
+  override fun get(path:String)=request(ip,path,quick=quick)
+  override fun post(path:String,body:String)=request(ip,path,body,quick=quick)
+  override fun delete(path:String,body:String)=request(ip,path,body,"DELETE",quick)
+ }
+ internal fun work()=MapWork(nav())
+ private fun request(ip:String,path:String,body:String?=null,method:String=if(body!=null) "POST" else "GET",quick:Boolean=false):String {
   val c=URL("http://$ip$path").openConnection() as HttpURLConnection
-  c.connectTimeout=1500;c.readTimeout=2500
+  if(quick) {c.connectTimeout=400;c.readTimeout=600} else {c.connectTimeout=1500;c.readTimeout=if(path==MapWork.SAVE_MAP) 20_000 else 4000}
+  c.useCaches=false
   try {
-   if(body!=null) {c.requestMethod="POST";c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.outputStream.use {it.write(body.toByteArray())}}
+   c.requestMethod=method
+   if(body!=null) {val bytes=body.toByteArray();c.doOutput=true;c.setRequestProperty("Content-Type","application/json");c.setFixedLengthStreamingMode(bytes.size);c.outputStream.use {it.write(bytes)}}
    check(c.responseCode in 200..299) {"The navigation computer did not accept the request (${c.responseCode})."}
    val text=c.inputStream.use {input->
     val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
@@ -56,7 +69,8 @@ internal object RobotShortcuts {
    val id=m["name"] as? String ?: return@mapNotNull null
    val alias=(m["alias"] as? String)?.takeIf {it.isNotBlank()} ?: ((m["map"] as? Map<*,*>)?.get("alias") as? String)?.takeIf {it.isNotBlank()}
    RobotMapChoice(id,alias ?: id)}.distinctBy {it.id}
-  return MapChoices(choices,current)
+  val mapping=runCatching {MapWork(nav()).mode()}.getOrNull().let {it==NavMode.MAPPING || it==NavMode.EXTENDING}
+  return MapChoices(choices,current,mapping)
  }
  fun useMap(id:String) {
   val service=agent();val ip=address()
@@ -110,7 +124,19 @@ internal object RobotShortcuts {
  fun charge():List<String> = agent().call {it.requestLocalCharge(SystemClock.elapsedRealtime())} ?: listOf("The robot is not responding.")
 }
 
+internal enum class MapPage { NEW_MAP, POINTS }
+
 @Composable internal fun QuickActionScreen(action:MenuAction,onDone:()->Unit) {
+ var page by remember {mutableStateOf<MapPage?>(null)}
+ var revision by remember {mutableIntStateOf(0)}
+ when(page) {
+  MapPage.NEW_MAP->{MapStudio(onBack={page=null;revision++},onPoints={page=MapPage.POINTS});return}
+  MapPage.POINTS->{PointsStudio(onBack={page=null;revision++});return}
+  null->key(revision) {QuickActionList(action,onDone,onPage={page=it})}
+ }
+}
+
+@Composable private fun QuickActionList(action:MenuAction,onDone:()->Unit,onPage:(MapPage)->Unit) {
  val scope=rememberCoroutineScope()
  var maps by remember {mutableStateOf<MapChoices?>(null)}
  var routines by remember {mutableStateOf<RoutineChoices?>(null)}
@@ -160,6 +186,7 @@ internal object RobotShortcuts {
  },onRenameMap={id,name->updateMap({RobotShortcuts.renameMap(id,name)})},
  onDeleteMap={map->updateMap({RobotShortcuts.deleteMap(map.id)},{trashedMap=map})},
  trashedMap=trashedMap,onRestoreMap={trashedMap?.let {map->updateMap({RobotShortcuts.restoreMap(map.id)},{trashedMap=null})}},
+ onNewMap={onPage(MapPage.NEW_MAP)},onPoints={onPage(MapPage.POINTS)},
  onDelete={id->
   scope.launch {
    busy=true;notice=null
@@ -177,7 +204,7 @@ internal object RobotShortcuts {
 @Composable internal fun QuickActionContent(action:MenuAction,maps:MapChoices?=null,routines:RoutineChoices?=null,selected:String?=null,
  loading:Boolean=false,busy:Boolean=false,notice:String?=null,onDone:()->Unit={},onRefresh:()->Unit={},onSelect:(String)->Unit={},onConfirm:()->Unit={},onDelete:(String)->Unit={},
  onRenameMap:(String,String)->Unit={_,_->},onDeleteMap:(RobotMapChoice)->Unit={},
- trashedMap:RobotMapChoice?=null,onRestoreMap:()->Unit={}) {
+ trashedMap:RobotMapChoice?=null,onRestoreMap:()->Unit={},onNewMap:()->Unit={},onPoints:()->Unit={}) {
  var confirm by remember {mutableStateOf(false)}
  var deleting by remember {mutableStateOf<DisinfectionTask?>(null)}
  var renamingMap by remember {mutableStateOf<RobotMapChoice?>(null)}
@@ -199,6 +226,10 @@ internal object RobotShortcuts {
    if(action==MenuAction.MAPS && trashedMap!=null) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
     Text("Deleted ${trashedMap.name}",color=ToolsColors.Muted,fontSize=17.sp,modifier=Modifier.weight(1f))
     TextButton(onClick=onRestoreMap,enabled=!busy && !loading){Text("Undo delete",color=ToolsColors.Accent,fontSize=18.sp)}
+   }
+   if(action==MenuAction.MAPS && maps?.mapping==true) Row(Modifier.fillMaxWidth().padding(vertical=6.dp).background(ToolsColors.Panel,androidx.compose.foundation.shape.RoundedCornerShape(12.dp)).padding(start=18.dp,end=6.dp),verticalAlignment=Alignment.CenterVertically) {
+    Text("A new map is being made",color=Color.White,fontSize=19.sp,modifier=Modifier.weight(1f))
+    TextButton(onClick=onNewMap,enabled=!busy){Text("Continue",color=ToolsColors.Accent,fontSize=18.sp)}
    }
    notice?.let {Text(it,color=ToolsColors.Amber,fontSize=17.sp,modifier=Modifier.padding(vertical=8.dp))}
    if(loading) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=ToolsColors.Accent)}
@@ -228,9 +259,17 @@ internal object RobotShortcuts {
      HorizontalDivider(color=ToolsColors.Line)
     }
    }
-   Button(onClick={confirm=true},shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp),enabled=selected!=null && !loading && !busy && (action!=MenuAction.MAPS || selected!=maps?.current),
-    colors=ButtonDefaults.buttonColors(containerColor=ToolsColors.Accent,contentColor=SignColors.Ink),modifier=Modifier.align(Alignment.End).heightIn(min=52.dp)) {
-    Text(if(busy) "Please wait…" else if(action==MenuAction.MAPS) "Use map" else "Start routine",fontSize=18.sp)
+   Row(Modifier.fillMaxWidth().padding(top=8.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+    if(action==MenuAction.MAPS) {
+     // Making maps works with no phone: start one here, or edit the points on the map in use.
+     QuietButton("New map",enabled=!loading && !busy && maps!=null,onClick=onNewMap)
+     QuietButton("Disinfection points",enabled=!loading && !busy && maps?.current!=null && !maps.mapping,onClick=onPoints)
+    }
+    Spacer(Modifier.weight(1f))
+    Button(onClick={confirm=true},shape=androidx.compose.foundation.shape.RoundedCornerShape(12.dp),enabled=selected!=null && !loading && !busy && (action!=MenuAction.MAPS || (selected!=maps?.current && maps?.mapping!=true)),
+     colors=ButtonDefaults.buttonColors(containerColor=ToolsColors.Accent,contentColor=SignColors.Ink),modifier=Modifier.heightIn(min=52.dp)) {
+     Text(if(busy) "Please wait…" else if(action==MenuAction.MAPS) "Use map" else "Start routine",fontSize=18.sp)
+    }
    }
   }
  }
@@ -255,6 +294,6 @@ internal object RobotShortcuts {
    dismissButton={TextButton(onClick={deleting=null}){Text("Cancel")}})
  }
  if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(action==MenuAction.MAPS) "Use this map?" else "Start this routine?")},
-  text={Text(if(action==MenuAction.MAPS) "The robot assumes it is at this map's charging pile after switching. Check or set its position on your phone before moving." else if(routines?.items?.firstOrNull {it.id==selected}?.lampsOff==true) "This is a route test. The robot will move between the saved stops with UV off." else "The robot will move between the saved stops and run the selected UV routine. Clear the area before starting.")},
+  text={Text(if(action==MenuAction.MAPS) "The robot assumes it is on this map's charger. Dock it there before a routine." else if(routines?.items?.firstOrNull {it.id==selected}?.lampsOff==true) "This is a route test. The robot will move between the saved stops with UV off." else "The robot will move between the saved stops and run the selected UV routine. Clear the area before starting.")},
   confirmButton={TextButton(onClick={confirm=false;onConfirm()}){Text(if(action==MenuAction.MAPS) "Use map" else "Start routine")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
 }

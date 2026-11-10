@@ -22,6 +22,8 @@ enum class Fault(val text: String, val hard: Boolean = true) {
     PERSON("Someone moved nearby", hard = false),
     CHARGE_TRIP("The robot is going to charge"),
     MAP_CHANGING("A map change is in progress"),
+    /** The robot's own screen has its map page open and may drive it by hand ([Agent.screenDrive]). */
+    SCREEN_DRIVE("The robot is being driven from its screen"),
 }
 
 data class Session(

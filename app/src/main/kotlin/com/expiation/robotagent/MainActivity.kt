@@ -31,7 +31,23 @@ class MainActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         startForegroundService(Intent(this, AgentService::class.java))
         preview.value = intent?.getStringExtra("preview")
-        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink, surface = SignColors.Ink, background = SignColors.Calm, onSurface = SignColors.White)) { Root(preview, onExit = ::finishAndRemoveTask) } }
+        setContent { MaterialTheme(colorScheme = darkColorScheme(primary = SignColors.CalmGreen, onPrimary = SignColors.Ink, surface = SignColors.Ink, background = SignColors.Calm, onSurface = SignColors.White)) { Root(preview, onExit = ::exitToLauncher) } }
+    }
+
+    /**
+     * Exit app. This app is the robot's home screen, so closing it only made Android open it again
+     * as home. Exit hands over to another launcher (the stock one on the head unit) instead; the
+     * agent keeps running, and the Home button brings this screen back.
+     */
+    private fun exitToLauncher() {
+        val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+        val other = packageManager.queryIntentActivities(home, 0).map { it.activityInfo }
+            .firstOrNull { it.packageName != packageName && it.name != "com.android.settings.FallbackHome" }
+        val next = other?.let { Intent(home).setClassName(it.packageName, it.name) }
+            ?: Intent(android.provider.Settings.ACTION_SETTINGS)
+        runCatching { startActivity(next.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { android.util.Log.w("MainActivity", "no launcher to exit to", it); return }
+        finishAndRemoveTask()
     }
 
     override fun onNewIntent(intent: Intent) {
