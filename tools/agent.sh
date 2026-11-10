@@ -8,9 +8,10 @@
 #   agent state              the full state JSON
 #   agent sensor on|off      switch the person sensor without a run
 #   agent unlock | lock      retired: the UV development lock has been removed
-#   agent charge-unlock | charge-lock   allow / forbid idle auto-charge (MOVES THE ROBOT) until the next reboot
+#   agent charge-unlock | charge-lock   going to charge on (the default) / off (files/charge_locked, engineering, kept across reboots)
 #   agent settings <low%> [point]       POST /v1/settings: low-battery level (floor 20) and the pile's point name
-#   agent tasks-unlock | tasks-lock     allow / forbid routines (Phase 2, DRIVE THE ROBOT) until the next reboot
+#   agent home-on | home-off | boot-check   start on boot as the home screen, Reeman's apps off (delivery) / undo / check after a reboot
+#   agent tasks-unlock | tasks-lock     routines on (the default) / off (files/tasks_locked, engineering, kept across reboots)
 #   agent routines | reports            the routines and reports kept on the robot
 #   agent task                          the routine under way, if any
 #   agent task-pause | task-end         pause / end the routine under way (never need a token)
@@ -22,7 +23,7 @@
 #   agent kill               kill -9 the agent's main process: the guardian must send OFF
 #   agent stop               POST /v1/stop (never needs a token)
 #   agent pair               ask the robot for a code, type it in, keep the token for this robot
-#   agent pairing on | off   require tokens (files/require_pairing) / don't
+#   agent pairing on | off   require tokens (the default) / don't (files/pairing_off, engineering only)
 #   agent stream [secs]      watch WS /v1/stream, one line a second (forever if no secs)
 #   agent preview <page>     show a sign with sample data (READY COUNTDOWN UV_ON PAUSED MOVING TO_CHARGER ESTOP RUN_DONE UV_OFF NOT_READY), 'cycle', or 'off'
 #   agent pull               pull the agent's raw captures and replay them through the core logic
@@ -92,7 +93,7 @@ lease_loop() {  # renew every second while the run lasts; returns when lamp is o
 }
 
 cmd=${1:-}; shift || true
-case "$cmd" in install|start|check|watch|state|sensor|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
+case "$cmd" in install|start|check|home-on|home-off|boot-check|watch|state|sensor|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
 case "$cmd" in
   install)
     [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
@@ -120,18 +121,14 @@ case "$cmd" in
   lock) die "UV development lock removed; this command no longer disables lamps. Use agent stop to stop activity" ;;
   charge-unlock)
     [ "${AGENT_NO_ADB:-0}" = 1 ] && die "fake agent: restart it with AGENT_CHARGE_UNLOCKED=1"
-    read -r -p "Auto-charge DRIVES the robot by itself when idle and low. Allow it until the next reboot? [y/N] " a
-    [ "$a" = y ] || die "not confirmed"
-    A run-as $PKG touch files/charge_unlocked && log "auto-charge UNLOCKED until the next reboot"
+    A run-as $PKG rm -f files/charge_locked files/charge_unlocked && log "going to charge ON (the default)"
     ;;
-  charge-lock) A run-as $PKG rm -f files/charge_unlocked; log "auto-charge locked" ;;
+  charge-lock) A run-as $PKG touch files/charge_locked; log "going to charge locked (engineering): agent charge-unlock to undo" ;;
   tasks-unlock)
     [ "${AGENT_NO_ADB:-0}" = 1 ] && die "fake agent: restart it with AGENT_NAV=1"
-    read -r -p "Routines DRIVE the robot from point to point. Allow them until the next reboot? [y/N] " a
-    [ "$a" = y ] || die "not confirmed"
-    A run-as $PKG touch files/tasks_unlocked && log "routines UNLOCKED until the next reboot"
+    A run-as $PKG rm -f files/tasks_locked files/tasks_unlocked && log "routines ON (the default)"
     ;;
-  tasks-lock) A run-as $PKG rm -f files/tasks_unlocked; log "routines locked" ;;
+  tasks-lock) A run-as $PKG touch files/tasks_locked; log "routines locked (engineering): agent tasks-unlock to undo" ;;
   routines) fwd; get /v1/routines | python3 -I -m json.tool ;;
   reports) fwd; get /v1/reports | python3 -I -c '
 import json,sys
@@ -226,8 +223,8 @@ print(json.dumps({"task":task,"points":[{"name":p} for p in pts],"pile":"chargin
     ;;
   pairing)
     case "${1:-}" in
-      on)  if [ "${AGENT_NO_ADB:-0}" = 1 ]; then log "fake agent: restart it with AGENT_REQUIRE_PAIRING=1"; else A run-as $PKG touch files/require_pairing && log "pairing REQUIRED (lamp on, lease, sensor need a token)"; fi ;;
-      off) if [ "${AGENT_NO_ADB:-0}" = 1 ]; then log "fake agent: restart it without AGENT_REQUIRE_PAIRING"; else A run-as $PKG rm -f files/require_pairing; log "pairing not required"; fi ;;
+      on)  if [ "${AGENT_NO_ADB:-0}" = 1 ]; then log "fake agent: restart it without AGENT_REQUIRE_PAIRING=0"; else A run-as $PKG rm -f files/pairing_off files/require_pairing && log "pairing REQUIRED, the default (lamp on, lease, sensor need a token)"; fi ;;
+      off) if [ "${AGENT_NO_ADB:-0}" = 1 ]; then log "fake agent: restart it with AGENT_REQUIRE_PAIRING=0"; else A run-as $PKG touch files/pairing_off; log "pairing not required (engineering): agent pairing on to undo"; fi ;;
       *) die "agent pairing on|off" ;;
     esac
     fwd; log "info: $(get /v1/info)"
@@ -251,6 +248,25 @@ print(json.dumps({"task":task,"points":[{"name":p} for p in pts],"pile":"chargin
     A 'monkey -p com.reeman.robot.disinfection -c android.intent.category.LAUNCHER 1' >/dev/null 2>&1
     sleep 6
     log "restored: ttyS5 held by $(holder | tr '\n' ' ')"
+    ;;
+  home-on)
+    # Stage 2 (spec section 9): starts on boot and is the home screen; Reeman's apps off. Undo: agent home-off.
+    A run-as $PKG touch files/autostart
+    A pm disable-user --user 0 com.reeman.robot.disinfection >/dev/null 2>&1; A pm disable-user --user 0 com.reeman.aging.ros3 >/dev/null 2>&1
+    A cmd package set-home-activity $PKG/.MainActivity >/dev/null 2>&1 || log "set-home-activity not accepted: pick Robot Agent if Android asks for a home app"
+    log "home ON: autostart, Reeman's apps disabled ($(A pm list packages -d | grep -c reeman) of 2), home $(A cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
+    ;;
+  home-off)
+    A run-as $PKG rm -f files/autostart
+    A pm enable com.reeman.robot.disinfection >/dev/null 2>&1; A pm enable com.reeman.aging.ros3 >/dev/null 2>&1
+    log "home OFF: no autostart, Reeman's apps enabled. Reboot, or agent restore, to hand the port back"
+    ;;
+  boot-check)
+    # After a reboot with home on: is ours up, holding the port, with Reeman's apps not running?
+    log "home: $(A cmd package resolve-activity --brief -c android.intent.category.HOME -a android.intent.action.MAIN | tail -1)"
+    log "reeman running: $(A 'ps -A -o NAME' | grep -c reeman)"
+    log "ttyS5 held by: $(holder | tr '\n' ' ' | sed 's/^$/nobody/')"
+    fwd; log "$(line)"
     ;;
   remove) A am force-stop $PKG; adb -s "$SERIAL" uninstall $PKG | tee -a "$LOG" ;;
   *) sed -n '2,28p' "$0"; exit 1 ;;

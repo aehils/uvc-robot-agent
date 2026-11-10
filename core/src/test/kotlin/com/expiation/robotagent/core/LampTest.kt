@@ -53,6 +53,44 @@ class LampTest {
         assertTrue("sensor back to mode 0 after the run", s.cmds().last() == Cmd.IO_CLOSE_ALL || s.cmds().contains(Cmd.IO_CLOSE_ALL))
     }
 
+    /** The robot settling on its point during the countdown (seen on 2026-11-10) waits; it doesn't end the run. */
+    @Test fun aTwitchInTheCountdownWaitsAndTheLampsLightOnceStill() {
+        val s = Sim().started()
+        s.clearSent()
+        assertTrue(s.lamp(ms = 20_000, countdown = 10_000).accepted)
+        s.boardAnswersSensor()
+        s.run(3_000)
+        s.run(1_500) { s.x += 0.02 } // ~0.3 m in 1.5 s: MOVING
+        assertTrue(Fault.MOVING in s.agent.faults(s.now))
+        assertNotNull("the run is still on", s.agent.lamp.session)
+        s.run(6_000)
+        assertEquals(1, s.count(Cmd.LAMP_ON))
+        assertNull(s.agent.lamp.lastOffReason)
+    }
+
+    @Test fun stillMovingWhenTheCountdownEndsHoldsTheLampsBack() {
+        val s = Sim().started()
+        s.clearSent()
+        assertTrue(s.lamp(ms = 20_000, countdown = 5_000).accepted)
+        s.boardAnswersSensor()
+        s.run(8_000) { s.x += 0.02 }
+        assertEquals("never lit while it moves", 0, s.count(Cmd.LAMP_ON))
+        assertNotNull(s.agent.lamp.session)
+        s.run(3_000)
+        assertEquals("lit once still", 1, s.count(Cmd.LAMP_ON))
+    }
+
+    @Test fun movementWithTheLampsOnIsStillOffAtOnce() {
+        val s = Sim().started()
+        assertTrue(s.lamp(ms = 60_000, countdown = 10_000).accepted)
+        s.boardAnswersSensor()
+        s.run(12_000)
+        assertEquals(1, s.count(Cmd.LAMP_ON))
+        s.run(1_500) { s.x += 0.02 }
+        assertNull(s.agent.lamp.session)
+        assertEquals(Fault.MOVING.text, s.agent.lamp.lastOffReason)
+    }
+
     @Test fun tooLongIsRefused() {
         val s = Sim().started()
         assertFalse(s.lamp(ms = 31 * 60_000L).accepted)

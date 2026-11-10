@@ -29,7 +29,7 @@ class Agent(
     /** R14: the charge trip moves the robot, so it has its own development lock file. */
     var chargeUnlocked: Boolean = false,
     private val settingsStore: SettingsStore = MemorySettingsStore(),
-    /** Phase 2: routines drive the robot, so they have their own lock file (`files/tasks_unlocked`). */
+    /** Phase 2: routines drive the robot; on by default in the app, off with `files/tasks_locked`. */
     var tasksUnlocked: Boolean = false,
     taskStore: TaskStore = MemoryTaskStore(),
     /** ms since 1970, for reports. */
@@ -81,6 +81,8 @@ class Agent(
     var powerOffAt: Long? = null; private set
     var rosHostname: String? = null; private set
     var rosIp: String? = null; private set
+    /** The navigation trip under way, from `nav_result`, for the screen ([TripTracker]). */
+    val trip = TripTracker()
     private var startedAt: Long? = null
     private var hostnameAskedAt: Long? = null
     private var navCancelOwed = false
@@ -127,6 +129,7 @@ class Agent(
                 // released (2026-11-09: the robot drove on 0.5 s after release). Cancel it, whoever
                 // sent it: serial here, and the web API through [takeNavCancel].
                 if (pressed && core?.let { it.button == t.estopReleasedValue } == true) {
+                    trip.onEstopPressed()
                     out.send(Cmd.NAV_CANCEL)
                     navCancelOwed = true
                 }
@@ -136,7 +139,7 @@ class Agent(
             Msg.BoardAlive -> lastBoardAt = now
             is Msg.CheckSensors -> checkSensors = msg.values
             Msg.Misspose -> lastMissposeAt = now
-            is Msg.NavResult -> task.onNavResult(msg, now)
+            is Msg.NavResult -> { trip.onNavResult(msg, now); task.onNavResult(msg, now) }
             Msg.PowerOff -> {
                 powerOffAt = now
                 lamp.stop("Power button pressed", now, OffKind.FAULT)
@@ -206,6 +209,7 @@ class Agent(
         val c = core.takeIf { coreAt.let { at -> at != null && now - at <= t.coreStaleMs } }
         val charging = c?.let { it.charger in t.chargingValues }
         noPhoneCharge(now, charging)
+        trip.tick(now, charging)
         charge.tick(now, c?.battery, charging, idle = lamp.session == null && !task.holdsRobot, moving = motion.moving,
             blockers = faults(now).filter { it in TRAVEL_BLOCKERS }, unlocked = chargeUnlocked, settings = settings, pose = freshPose(now))
         wifi.tick(now)
@@ -297,7 +301,7 @@ class Agent(
         }
         val blockers = faults(now).filter { it != Fault.SENSOR_OFF && it != Fault.SENSOR_NO_ANSWER }
         val d = lamp.requestOn(lampMs, countdownMs, source, controller, requestId, blockers, now)
-        if (d.accepted && lamp.session?.requestId == requestId) armSensor(now)
+        if (d.accepted && lamp.session?.requestId == requestId) { armSensor(now); trip.dismiss() }
         return d
     }
 
@@ -429,8 +433,13 @@ class Agent(
             reportJson = task.lastReport?.let { TaskReport.toJson(it) },
             tasksUnlocked = tasksUnlocked,
             phoneAwayCarriesOn = t.phoneAwayCarriesOn,
+            routinesCount = task.routines.size,
+            routinesRev = task.routinesRev,
             taskLine = task.screenLine(),
             phoneAway = task.awaySince != null,
+            tripGoal = trip.goal,
+            toCharger = trip.toCharger,
+            stoppedTrip = trip.stopped.takeIf { !task.holdsRobot && lamp.session == null },
             chargeWhy = when (val trip = charge.state) {
                 is ChargeController.State.Warning -> trip.why
                 is ChargeController.State.Going -> trip.why
@@ -461,6 +470,35 @@ class Agent(
      * call the phone's STOP uses, TESTED), as well as the serial `nav_cancel` ([CODE]) already sent.
      * Null if nothing is owed or the address isn't known yet.
      */
+    /**
+     * Resume on the robot's "trip stopped" screen: drive on to where the e-stop stopped it, with the
+     * same checks as the menu's actions. A trip to the charger is the agent's own charge trip (it
+     * docks; charge lock); any other point is `nav_point` again (routines lock). Empty = it went.
+     */
+    fun resumeStoppedTrip(now: Long): List<String> {
+        val goal = trip.stopped ?: return listOf("There is no stopped trip to resume.")
+        if (TripTracker.isCharger(goal)) {
+            val reasons = requestLocalCharge(now)
+            if (reasons.isEmpty()) trip.dismiss()
+            return reasons
+        }
+        if (!tasksUnlocked) return listOf("Driving from the robot is not enabled on this robot.")
+        if (!NavToPoint.validPoint(goal)) return listOf("This point can't be sent from the robot.")
+        val reasons = localIdleProblems(now)
+        if (reasons.isNotEmpty()) return reasons
+        taskOut.send(NavToPoint(goal))
+        trip.dismiss()
+        return emptyList()
+    }
+
+    /** Cancel on the robot's "trip stopped" screen: cancels the trip again, both ways (it was already cancelled on the press), and clears the screen. */
+    fun cancelStoppedTrip() {
+        if (trip.stopped == null) return
+        out.send(Cmd.NAV_CANCEL)
+        navCancelOwed = true
+        trip.dismiss()
+    }
+
     fun takeNavCancel(): String? {
         if (!navCancelOwed) return null
         val ip = rosIp ?: return null
@@ -542,9 +580,18 @@ data class AgentState(
     val reportJson: String? = null,
     val tasksUnlocked: Boolean = false,
     val phoneAwayCarriesOn: Boolean = false,
+    /** How many routines are saved on the robot, and the fingerprint of the phone list they came from (null: none, or changed since). */
+    val routinesCount: Int = 0,
+    val routinesRev: String? = null,
     /** For the robot's screen: [TaskEngine.screenLine], and R24's "phone away". */
     val taskLine: String? = null,
     val phoneAway: Boolean = false,
+    /** A navigation trip under way (any sender), its goal's name. */
+    val tripGoal: String? = null,
+    /** On the way to the charger, or docking ([TripTracker.toCharger]). */
+    val toCharger: Boolean = false,
+    /** The goal of a trip the e-stop ended, until it's cancelled on the screen. */
+    val stoppedTrip: String? = null,
     val chargeWhy: String? = null,
     val voiceVolumeFloor: Int? = null,
 ) {
@@ -585,6 +632,9 @@ data class AgentState(
         // Added for Phase 2. Null when no routine runs / none has ended.
         "task" to taskJson?.let { Json.Raw(it) },
         "lastReport" to reportJson?.let { Json.Raw(it) },
-        "routines" to Json.Raw(Json.obj("unlocked" to tasksUnlocked, "phoneAwayCarriesOn" to phoneAwayCarriesOn)),
+        "routines" to Json.Raw(Json.obj("unlocked" to tasksUnlocked, "phoneAwayCarriesOn" to phoneAwayCarriesOn,
+            "count" to routinesCount, "rev" to routinesRev)),
+        // Added 2026-11-10: the trip under way, from nav_result, whoever sent it.
+        "trip" to Json.Raw(Json.obj("goal" to tripGoal, "toCharger" to toCharger, "stoppedByEstop" to stoppedTrip)),
     )
 }

@@ -185,6 +185,10 @@ private fun SignalBand(word: String, level: Level) {
 
 internal enum class MenuAction { PHONE, WIFI, ROUTINES, CHARGER, MAPS }
 internal val LocalMenuActions=staticCompositionLocalOf<(MenuAction)->Unit> { {} }
+/** Cancel on the TRIP STOPPED page. */
+internal val LocalCancelTrip=staticCompositionLocalOf<()->Unit> { {} }
+/** Resume on the TRIP STOPPED page: why it didn't go, or empty when it did. Runs off the main thread. */
+internal val LocalResumeTrip=staticCompositionLocalOf<suspend ()->List<String>> { { emptyList() } }
 
 private val MenuSurface = Color(0xFF153A55)
 private val MenuMuted = Color(0xFFB0C5D5)
@@ -553,6 +557,7 @@ private fun Body(sign: Sign, state: AgentState?) {
     if (sign.title == "ROBOT NEEDS ATTENTION" || sign.page == Page.NOT_READY) { FaultBody(sign); return }
     if (sign.page == Page.RUN_DONE) { RunCompleteBody(); return }
     if (sign.page == Page.TO_CHARGER) { ChargingBody(state); return }
+    if (sign.page == Page.TRIP_STOPPED) { TripStoppedBody(sign, state?.estop == true); return }
     if (normalMotion(sign)) { MovingBody(); return }
     if (immersive(sign)) { ImmersiveWarning(sign); return }
     if (sign.page in setOf(Page.READY, Page.STARTING, Page.RUN_DONE, Page.NOT_READY)) {
@@ -657,6 +662,57 @@ private fun FaultBody(sign: Sign) {
                 color=SignColors.White,fontSize=t(44),lineHeight=t(55),fontWeight=FontWeight.Medium)
             Spacer(Modifier.height(u(22)))
             Text("OPEN MENU FOR DETAILS",color=Color(0xFFFFAD52),fontSize=t(25),lineHeight=t(34),fontWeight=FontWeight.Medium)
+        }
+    }
+}
+
+/** The e-stop ended a trip: where it was going, Resume (drives on, once the e-stop is up) and Cancel (clears this page). Not emergency controls. */
+@Composable
+private fun TripStoppedBody(sign: Sign, estop: Boolean) {
+    val cancel = LocalCancelTrip.current
+    val resume = LocalResumeTrip.current
+    val scope = rememberCoroutineScope()
+    var refused by remember(sign.lines) { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val amber = Color(0xFFFFAD52)
+    Row(Modifier.fillMaxSize().padding(horizontal = u(64), vertical = u(40)),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(u(64))) {
+        Canvas(Modifier.size(u(280))) {
+            drawCircle(amber.copy(alpha = .08f), radius = size.width * .43f)
+            drawCircle(amber, radius = size.width * .43f, style = Stroke(size.width * .018f))
+            val side = size.width * .30f
+            drawRoundRect(amber, Offset((size.width - side) / 2, (size.height - side) / 2),
+                androidx.compose.ui.geometry.Size(side, side), androidx.compose.ui.geometry.CornerRadius(size.width * .03f))
+        }
+        Column(Modifier.weight(1f)) {
+            Text("TRIP STOPPED", color = amber, fontSize = t(25), fontWeight = FontWeight.SemiBold, letterSpacing = t(1.5))
+            Spacer(Modifier.height(u(16)))
+            sign.lines.getOrNull(0)?.let { Text(it, color = SignColors.White, fontSize = t(48), lineHeight = t(58), fontWeight = FontWeight.Medium, maxLines = 2) }
+            Spacer(Modifier.height(u(12)))
+            sign.lines.getOrNull(1)?.let { Text(it, color = SignColors.Grey, fontSize = t(28), lineHeight = t(36)) }
+            Spacer(Modifier.height(u(32)))
+            Row(horizontalArrangement = Arrangement.spacedBy(u(20))) {
+                Button(onClick = {
+                        busy = true; refused = null
+                        scope.launch { refused = resume().firstOrNull(); busy = false }
+                    }, enabled = !estop && !busy, shape = RoundedCornerShape(u(16)), modifier = Modifier.height(u(72)),
+                    colors = ButtonDefaults.buttonColors(containerColor = SignColors.White, contentColor = SignColors.Black)) {
+                    Text("Resume", fontSize = t(28), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(horizontal = u(24)))
+                }
+                OutlinedButton(onClick = cancel, enabled = !busy, shape = RoundedCornerShape(u(16)), modifier = Modifier.height(u(72)),
+                    border = BorderStroke(u(2), SignColors.White),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = SignColors.White)) {
+                    Canvas(Modifier.size(u(22))) {
+                        val w = size.width * .14f
+                        drawLine(SignColors.White, Offset(0f, 0f), Offset(size.width, size.height), w, StrokeCap.Round)
+                        drawLine(SignColors.White, Offset(size.width, 0f), Offset(0f, size.height), w, StrokeCap.Round)
+                    }
+                    Spacer(Modifier.width(u(14)))
+                    Text("Cancel", fontSize = t(28), fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(end = u(12)))
+                }
+            }
+            if (estop) Text("Release the e-stop to resume", color = SignColors.Grey, fontSize = t(22), modifier = Modifier.padding(top = u(14)))
+            refused?.let { Text(it, color = amber, fontSize = t(22), lineHeight = t(28), modifier = Modifier.padding(top = u(14)), maxLines = 2) }
         }
     }
 }
@@ -880,7 +936,7 @@ private fun Pictogram(sign: Sign, modifier: Modifier) {
             Page.MOVING, Page.TO_CHARGER -> cautionTriangle()
             Page.ESTOP -> estopButton()
             Page.RUN_DONE, Page.UV_OFF -> uvOff()
-            Page.NOT_READY -> infoTriangle()
+            Page.NOT_READY, Page.TRIP_STOPPED -> infoTriangle()
             Page.READY, Page.STARTING -> readyDot()
         }
     }

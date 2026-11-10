@@ -162,13 +162,19 @@ class LampController(private val t: Tuning, private val wire: Wire) {
         if (s.source == Source.PHONE && lease != null && now - lease > t.leaseTimeoutMs) {
             stop("Lost the phone: lamps off", now, OffKind.LOST_PHONE); return
         }
-        faults.firstOrNull { it.hard }?.let { stop(it.text, now, OffKind.FAULT); return }
+        // With the lamps off (a countdown, or held for a person), the robot settling on its point is
+        // only a reason to wait, not to end the run: the lamps never light while it moves (below).
+        // With them on, any movement is OFF at once, as every hard fault is.
+        val lit = state is LampState.On
+        faults.firstOrNull { it.hard && (lit || it != Fault.MOVING) }?.let { stop(it.text, now, OffKind.FAULT); return }
+        val moving = Fault.MOVING in faults
         val person = Fault.PERSON in faults
         val clear = sensorClearForMs
         fun movedSince(t0: Long) = clear == null || clear < now - t0
         when (val st = state) {
             is LampState.Countdown -> when {
                 now < st.endsAt -> {}
+                moving -> {} // the countdown has run, but the robot isn't still yet: light once it is
                 clear == null -> {} // sensor not on: never light; a silent sensor becomes a fault
                 // The countdown has run. Nothing moved during it: lamps on. Otherwise hold
                 // them back until it has been quiet long enough.
@@ -196,7 +202,7 @@ class LampController(private val t: Tuning, private val wire: Wire) {
                 now >= st.endsAt -> stop("Time up", now, OffKind.TIME_UP)
             }
             is LampState.PersonWait -> when {
-                st.warned -> if (clear != null && clear >= t.countdownQuietMs) lampsOn(now, st.lampMsLeft)
+                st.warned -> if (!moving && clear != null && clear >= t.countdownQuietMs) lampsOn(now, st.lampMsLeft)
                 !person && clear != null && clear >= t.sensorHoldMs -> {
                     state = LampState.Countdown(now + t.resumeWarningMs, st.lampMsLeft, resume = true, since = now)
                     event(now, "countdown", "Nothing moved for ${clear / 1000} s: UV resumes in ${t.resumeWarningMs / 1000} s")
