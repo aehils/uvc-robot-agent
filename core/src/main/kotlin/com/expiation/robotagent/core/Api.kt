@@ -29,13 +29,14 @@ class Api(
     private val version: String,
     val pairing: Pairing = Pairing.off(now),
 ) {
-    fun handle(method: String, path: String, body: String, token: String? = null): Reply {
+    /** [from]: the caller's address, so pairing's try gap is each caller's own. */
+    fun handle(method: String, path: String, body: String, token: String? = null, from: String? = null): Reply {
         val call = "$method ${path.substringBefore('?')}"
         if (call in NEEDS_TOKEN && !pairing.allows(token)) return Reply(401, Json.obj("ok" to false, "reasons" to listOf(PAIR_FIRST)))
         // R27: any call means someone is there. One that names its phone also ends R25's wait.
         val who = Json.field(body, "controller")?.takeIf { it.isNotBlank() && call in NEEDS_TOKEN }
         onAgent { a -> a.phoneSeen(now(), who); OK }
-        return route(call, body)
+        return route(call, body, from)
     }
 
     /** A text message on the stream. Only `{"lease":"<controller>", "token"?}` means anything. */
@@ -46,7 +47,7 @@ class Api(
         return Json.obj("lease" to controller, "ok" to (r.code == 200), "reasons" to reasons)
     }
 
-    private fun route(call: String, body: String): Reply = when (call) {
+    private fun route(call: String, body: String, from: String?): Reply = when (call) {
         "GET /v1/info" -> onAgent { a ->
             Reply(200, Json.obj("api" to 1, "agent" to version, "host" to a.rosHostname, "lampsUnlocked" to a.lampsUnlocked,
                 "pairingRequired" to pairing.required()))
@@ -95,7 +96,7 @@ class Api(
         // {} puts a code on the robot's screen; {code} trades it for a token.
         "POST /v1/pair" -> {
             val code = Json.field(body, "code")
-            if (code != null) when (val r = pairing.pair(code)) {
+            if (code != null) when (val r = pairing.pair(code, from)) {
                 is Pairing.Result.Paired -> Reply(200, Json.obj("ok" to true, "token" to r.token))
                 Pairing.Result.Wrong -> Reply(403, Json.obj("ok" to false, "expired" to false, "reasons" to listOf(WRONG_CODE)))
                 Pairing.Result.Expired -> Reply(403, Json.obj("ok" to false, "expired" to true, "reasons" to listOf(CODE_EXPIRED)))
@@ -255,7 +256,7 @@ class MiniHttp(private val port: Int, private val api: Api) {
                     when {
                         req == null -> Reply(400, Json.obj("ok" to false))
                         req.path.substringBefore('?') == STREAM -> upgrade(c, input, req).also { adopted = it == null } ?: return
-                        else -> api.handle(req.method, req.path, req.body, req.token)
+                        else -> api.handle(req.method, req.path, req.body, req.token, c.inetAddress.hostAddress)
                     }
                 }
             } catch (e: Exception) {

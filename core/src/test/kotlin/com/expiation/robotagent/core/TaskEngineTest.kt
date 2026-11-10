@@ -582,10 +582,10 @@ class TaskEngineTest {
         assertEquals(Page.UV_OFF, Signage.of(r.a.snapshot(r.sim.now, 0)).page)
     }
 
-    @Test fun switchOnTheRoutineFinishesWithoutThePhoneThenTheRobotCharges() {
+    @Test fun switchOnTheRoutineFinishesWithoutThePhoneAndTheRobotStaysPut() {
         val t = Tuning(phoneAwayCarriesOn = true)
         val r = robot(t)
-        r.start(task(TaskStop("Bed 1", 1), TaskStop("Bed 2", 1))) // STAY: only R27 sends it to charge
+        r.start(task(TaskStop("Bed 1", 1), TaskStop("Bed 2", 1))) // STAY
         r.until { r.uvOn() }
         r.phoneHere = false
         r.run(8_000)
@@ -602,16 +602,10 @@ class TaskEngineTest {
         assertTrue(rep.detail, "phone away" in rep.detail)
         val ended = r.sim.now
 
-        // No phone for 60 s after the routine: to charge, after the usual warning.
-        r.until(90_000) { r.a.charge.state is ChargeController.State.Warning }
-        assertTrue(r.sim.now - ended >= t.phoneAwayChargeMs)
-        assertEquals("No phone for 60 s", (r.a.charge.state as ChargeController.State.Warning).why)
-        val waiting = Signage.of(r.a.snapshot(r.sim.now, 0))
-        assertEquals(Page.TO_CHARGER, waiting.page)
-        assertEquals("not a low-battery return", "GOING TO CHARGE", waiting.title)
-        r.until { r.a.charge.state is ChargeController.State.Going }
-        assertEquals(Page.TO_CHARGER, Signage.of(r.a.snapshot(r.sim.now, 0)).page)
-        r.until { r.sim.charging }
+        // R27 removed 2026-11-10: no phone is no reason to drive anywhere. It stays where the routine left it.
+        r.run(180_000)
+        assertFalse(r.a.charge.active)
+        assertTrue(r.sim.now - ended >= 180_000)
     }
 
     @Test fun aPhoneThatComesBackSeesTheRunAndTakesTheLeaseAgain() {
@@ -643,7 +637,7 @@ class TaskEngineTest {
         assertEquals("phone", r.e.controller)
     }
 
-    @Test fun nothingNewStartsWithoutAPhone() {
+    @Test fun nothingElseStartsDuringARoutineButAnythingMayAfterItWithNoPhone() {
         val r = robot(Tuning(phoneAwayCarriesOn = true))
         r.start(task(TaskStop("Bed 1", 1)))
         r.until { r.uvOn() }
@@ -653,14 +647,9 @@ class TaskEngineTest {
         assertEquals(listOf("A routine is running"), r.sim.lamp(source = Source.SCREEN, id = "screen-1").reasons)
         assertFalse(r.a.updateSettings("40", null).isEmpty())
         r.until(300_000) { r.e.run == null }
-        // After it, still none from the robot's screen until a phone is back (R25)...
-        assertEquals(listOf(Agent.WAIT_FOR_PHONE), r.sim.lamp(source = Source.SCREEN, id = "screen-2").reasons)
-        assertEquals(listOf(Agent.WAIT_FOR_PHONE), r.a.updateSettings("40", null))
-        // ...but STOP is open to anyone, always.
-        r.a.stop("STOP pressed on the robot", r.sim.now)
-        // A phone that comes back can start things again.
-        r.a.phoneSeen(r.sim.now, "phone")
-        assertTrue(r.sim.lamp(source = Source.SCREEN, id = "screen-3").accepted)
+        // After it, anything may start again with no phone (R25's wait removed 2026-11-10).
+        assertTrue(r.a.updateSettings("40", null).isEmpty())
+        assertTrue(r.sim.lamp(source = Source.SCREEN, id = "screen-2").accepted)
     }
 
     @Test fun switchOffNoPhoneNeverDrivesTheRobotOff() {
@@ -671,13 +660,13 @@ class TaskEngineTest {
         assertTrue(r.sim.sent.none { it.second.moves })
     }
 
-    @Test fun switchOnAnIdleRobotWithNoPhoneGoesToChargeOnce() {
+    @Test fun anIdleRobotWithNoPhoneStaysWhereItIs() {
+        // R27 removed 2026-11-10: switched on with no phone (as after delivery), it never drives off by itself.
         val r = robot(Tuning(phoneAwayCarriesOn = true))
         r.sim.setCore(charger = 0); r.sim.x = 3.0
         r.phoneHere = false
-        r.until(90_000) { r.a.charge.state is ChargeController.State.Warning }
-        r.a.stop("STOP pressed on the robot", r.sim.now) // someone wants it here
         r.run(5 * 60_000)
-        assertEquals("STOP keeps it here; no second try while the phone stays away", 0, r.tripsTo("charging_pile"))
+        assertFalse(r.a.charge.active)
+        assertEquals(0, r.tripsTo("charging_pile"))
     }
 }

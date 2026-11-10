@@ -21,17 +21,19 @@ class TripTracker(private val dockWaitMs: Long = DOCK_WAIT_MS) {
 
     fun onNavResult(r: Msg.NavResult, now: Long) {
         val name = r.name.trim().takeIf { it.isNotEmpty() && it != "-1" }
+        // Stale lines (`{4 0 -1 ..}`, or an old trip's name) keep coming after a cancel: an end only counts for the goal under way.
+        val ours = name != null && name == goal
         when {
-            r.refused -> clear()
+            r.refused -> if (ours) clear()
             (r.state == 6 || r.state == 1) && name != null -> {
                 goal = name; stopped = null; toCharger = isCharger(name); arrivedAt = null
             }
-            r.state == 3 -> {
+            r.state == 3 && ours -> {
                 // Arrived at the charger's approach point: it docks next, still "going to charge".
                 if (toCharger && r.code == 0) arrivedAt = now else toCharger = false
                 goal = null
             }
-            r.state == 4 -> { goal = null; toCharger = false; arrivedAt = null }
+            r.state == 4 && ours -> { goal = null; toCharger = false; arrivedAt = null }
         }
     }
 

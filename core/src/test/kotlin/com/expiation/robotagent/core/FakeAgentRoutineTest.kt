@@ -93,13 +93,9 @@ class FakeAgentRoutineTest {
             val report = f.read { it.agent.task.lastReport!! }
             assertTrue(report.detail, report.good)
             assertTrue(report.phoneAwayMs > 60_000)
-            val ended = f.read { it.now }
-
-            f.until(120_000) { it.agent.charge.state is ChargeController.State.Warning }
-            assertTrue(f.read { it.now } - ended >= 60_000)
-            assertEquals(listOf(Agent.WAIT_FOR_PHONE), f.read { it.lamp(source = Source.SCREEN, id = "screen").reasons })
-            f.until(120_000) { it.charging }
-            assertEquals("Docked and charging", f.read { it.agent.charge.lastResult })
+            // No phone is no reason to drive anywhere, and the robot's own screen may start a run (R25, R27 removed).
+            assertFalse(f.read { it.agent.charge.active })
+            assertTrue(f.read { it.lamp(source = Source.SCREEN, id = "screen").accepted })
         }
     }
 

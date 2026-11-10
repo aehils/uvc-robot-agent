@@ -76,7 +76,7 @@ object AgentHub {
 
     fun stop(reason: String) = service?.post { it.stop(reason, SystemClock.elapsedRealtime()) }
     fun sensor(on: Boolean) = service?.post { it.setSensorManual(on, SystemClock.elapsedRealtime()) }
-    fun speakTest() = service?.voice?.speak(Voice.TEST_LINE)
+    fun speakTest() = service?.voice?.speak(Voice.TEST_LINE, urgent = false)
     /** Engineering view: show a code on the screen for a phone to pair with. */
     fun showPairCode() = service?.pairing?.let { p -> Thread { p.ask() }.start() }
     fun forgetPhones() = service?.pairing?.clear()
@@ -106,6 +106,9 @@ class AgentService : Service() {
     private var lastLogPush = 0L
     private var lastBeat = 0L
     private var lastWifiRead = 0L
+    private var lastLockRead = Long.MIN_VALUE / 2
+    private var lastPublished = Long.MIN_VALUE / 2
+    private var lastKey: AgentState? = null
     private val headWifi by lazy { WifiHead(this) }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -169,15 +172,18 @@ class AgentService : Service() {
         override fun run() {
             val now = SystemClock.elapsedRealtime()
             try {
-                agent.chargeUnlocked = ChargeUnlock.isUnlocked(this@AgentService)
-                agent.tasksUnlocked = TasksUnlock.isUnlocked(this@AgentService)
+                if (now - lastLockRead >= 1_000) { // the engineering lock files, once a second (not every tick)
+                    agent.chargeUnlocked = ChargeUnlock.isUnlocked(this@AgentService)
+                    agent.tasksUnlocked = TasksUnlock.isUnlocked(this@AgentService)
+                    lastLockRead = now
+                }
                 agent.tick(now)
                 if (now - lastWifiRead >= WIFI_READ_MS) { agent.onHeadWifi(headWifi.signal()); lastWifiRead = now }
                 agent.hostnameToFetch(now)?.let { ip ->
                     Thread({ val body = RosHttp.hostname(ip); handler.post { agent.onHostnameHttp(body) } }, "http-hostname").start()
                 }
                 agent.takeNavCancel()?.let { ip -> Thread({ RosHttp.cancelGoal(ip) }, "http-cancel-goal").start() }
-                if (agent.takeVoiceTest()) voice?.speak(Voice.TEST_LINE)
+                if (agent.takeVoiceTest()) voice?.speak(Voice.TEST_LINE, urgent = false)
                 speakOnChange(now)
                 speakCharge()
                 AgentHub.wifi.value = agent.wifi.state
@@ -185,7 +191,10 @@ class AgentService : Service() {
                     Heartbeat.write(this@AgentService, alive = true, maybeLit = agent.lamp.maybeLit(now), rosIp = agent.rosIp)
                     lastBeat = now
                 }
-                AgentHub.state.value = agent.snapshot(now, System.currentTimeMillis())
+                // The screen redraws on a new state: only when something it shows changed, or once a second.
+                val snap = agent.snapshot(now, System.currentTimeMillis())
+                val key = snap.screenKey()
+                if (key != lastKey || now - lastPublished >= 1_000) { AgentHub.state.value = snap; lastKey = key; lastPublished = now }
                 val pairScreen = pairing.screen()
                 AgentHub.pairCode.value = (pairScreen as? Pairing.Screen.Code)?.code
                 AgentHub.pairExpired.value = pairScreen == Pairing.Screen.Expired
@@ -218,7 +227,7 @@ class AgentService : Service() {
     /** R14: once as the wait before a charge trip starts (no timeline), once as it sets off. */
     private fun speakCharge() {
         val w = agent.charge.word
-        if (w != lastChargeWord) Say.onChargeEnter(w, agent.charge.why)?.let { voice?.speak(it) }
+        if (w != lastChargeWord) Say.onChargeEnter(w, agent.charge.why)?.let { voice?.speak(it, urgent = false) }
         lastChargeWord = w
     }
 

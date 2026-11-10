@@ -34,8 +34,10 @@ class FileTokenStore(private val file: File) : TokenStore {
  * Meant to be easy (2026-11-09): a code lasts [codeMs] (5 min), wrong answers are unlimited and
  * a new code can be had at once, no lockout. Once a code runs out the screen says so, with a
  * button for a new one, for [expiredShowMs]. The one brake is invisible to a person: tries
- * closer together than [minTryGapMs] are turned away unchecked, so a program on the Wi-Fi
- * can't run through the million codes in a code's five minutes.
+ * closer together than [minTryGapMs] from the same caller are turned away unchecked, and all
+ * callers together get at most [maxTriesPerSecond]. So a program on the Wi-Fi can't run through
+ * the million codes in a code's five minutes, and a program spamming can't keep a person's own
+ * tries out (the gap is each caller's).
  *
  * The code never leaves the robot except on its own screen: it isn't in the state JSON.
  * All methods are safe to call from any thread. [now] is monotonic ms.
@@ -49,6 +51,7 @@ class Pairing(
     val expiredShowMs: Long = 120_000,
     val minTryGapMs: Long = 200,
     val maxTokens: Int = 20,
+    val maxTriesPerSecond: Int = 10,
 ) {
     /** What the robot's screen shows for pairing. */
     sealed interface Screen {
@@ -69,7 +72,10 @@ class Pairing(
     private var code: String? = null
     private var codeUntil = 0L
     private var expiredAt: Long? = null
-    private var lastTryAt: Long? = null
+    /** Each caller's last try. */
+    private val callers = LinkedHashMap<String, Long>()
+    /** Every caller's tries in the last second. */
+    private val recent = ArrayDeque<Long>()
 
     /** Put a code on the screen (or keep the one already there). Returns the ms it has left. */
     @Synchronized fun ask(): Long {
@@ -97,11 +103,16 @@ class Pairing(
     }
 
     /** Right: a new token, and the code is used up. Wrong answers cost nothing but [minTryGapMs]. */
-    @Synchronized fun pair(given: String): Result {
+    @Synchronized fun pair(given: String, from: String? = null): Result {
         val t = now()
         expireIfDue(t)
-        lastTryAt?.let { if (t - it < minTryGapMs) return Result.TooFast }
-        lastTryAt = t
+        val who = from ?: "?"
+        callers[who]?.let { if (t - it < minTryGapMs) return Result.TooFast }
+        while (recent.isNotEmpty() && t - recent.first() >= 1_000) recent.removeFirst()
+        if (recent.size >= maxTriesPerSecond) return Result.TooFast
+        callers.remove(who); callers[who] = t
+        while (callers.size > 64) callers.remove(callers.keys.first())
+        recent.addLast(t)
         val c = code ?: return Result.Expired
         if (!MessageDigest.isEqual(c.toByteArray(), given.trim().toByteArray())) return Result.Wrong
         code = null

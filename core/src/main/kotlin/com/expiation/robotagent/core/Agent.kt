@@ -70,7 +70,6 @@ class Agent(
     })
     /** Any call from a phone or the laptop (R27: "no phone"). */
     var lastPhoneAt: Long? = null; private set
-    private var awayChargeAsked = false
 
     var lastFrameAt: Long? = null; private set
     var lastBoardAt: Long? = null; private set
@@ -139,7 +138,7 @@ class Agent(
             Msg.BoardAlive -> lastBoardAt = now
             is Msg.CheckSensors -> checkSensors = msg.values
             Msg.Misspose -> lastMissposeAt = now
-            is Msg.NavResult -> { trip.onNavResult(msg, now); task.onNavResult(msg, now) }
+            is Msg.NavResult -> { trip.onNavResult(msg, now); task.onNavResult(msg, now); charge.onNavResult(msg, now) }
             Msg.PowerOff -> {
                 powerOffAt = now
                 lamp.stop("Power button pressed", now, OffKind.FAULT)
@@ -208,30 +207,18 @@ class Agent(
         task.tick(robotNow(now))
         val c = core.takeIf { coreAt.let { at -> at != null && now - at <= t.coreStaleMs } }
         val charging = c?.let { it.charger in t.chargingValues }
-        noPhoneCharge(now, charging)
         trip.tick(now, charging)
         charge.tick(now, c?.battery, charging, idle = lamp.session == null && !task.holdsRobot, moving = motion.moving,
             blockers = faults(now).filter { it in TRAVEL_BLOCKERS }, unlocked = chargeUnlocked, settings = settings, pose = freshPose(now))
         wifi.tick(now)
     }
 
-    /**
-     * R27, only with [Tuning.phoneAwayCarriesOn]: no phone for [Tuning.phoneAwayChargeMs] after a
-     * routine ends, or while idle, and the robot goes to charge. Once each time the phone goes quiet.
-     */
-    private fun noPhoneCharge(now: Long, charging: Boolean?) {
-        if (!t.phoneAwayCarriesOn || awayChargeAsked || charging != false) return
-        if (lamp.session != null || task.run != null || charge.active) return
-        val quietSince = maxOf(lastPhoneAt ?: now, task.endedAt ?: Long.MIN_VALUE)
-        if (now - quietSince < t.phoneAwayChargeMs) return
-        awayChargeAsked = true
-        charge.request("No phone for ${t.phoneAwayChargeMs / 1000} s", null, now)
-    }
+    // R27 (no phone for 60 s: go to charge) and R25's "wait for a phone" were removed 2026-11-10 by the
+    // user: the phone adds to the robot, it doesn't run it. The robot works the same with no phone.
 
     /** Every call on the phone link. [controller]: a phone that said who it is (R25: it's back). */
     fun phoneSeen(now: Long, controller: String? = null) {
         lastPhoneAt = now
-        awayChargeAsked = false
         if (controller != null) task.phoneBack()
     }
 
@@ -297,7 +284,6 @@ class Agent(
         // A routine's runs are its own (R25: and nothing new while its phone is away).
         if (source != Source.TASK) {
             if (task.holdsRobot) return Decision(false, listOf("A routine is running"), requestId)
-            if (task.awayLatched) return Decision(false, listOf(WAIT_FOR_PHONE), requestId)
         }
         val blockers = faults(now).filter { it != Fault.SENSOR_OFF && it != Fault.SENSOR_NO_ANSWER }
         val d = lamp.requestOn(lampMs, countdownMs, source, controller, requestId, blockers, now)
@@ -328,7 +314,6 @@ class Agent(
     fun updateSettings(lowBattery: String?, chargePoint: String?, controller: String? = null, voiceVolume: String? = null): List<String> {
         if (task.run != null && (controller == null || controller != task.controller || task.awaySince != null))
             return listOf("A routine is running: only the phone running it can change settings")
-        if (task.awayLatched && controller == null) return listOf(WAIT_FOR_PHONE)
         val (s, errors) = settings.with(t, lowBattery, chargePoint, voiceVolume)
         if (errors.isEmpty() && s != settings) { settings = s; settingsStore.save(s) }
         return errors
@@ -466,11 +451,6 @@ class Agent(
     }
 
     /**
-     * Once per e-stop press: the navigation computer's address, for `POST /cmd/cancel_goal` (the
-     * call the phone's STOP uses, TESTED), as well as the serial `nav_cancel` ([CODE]) already sent.
-     * Null if nothing is owed or the address isn't known yet.
-     */
-    /**
      * Resume on the robot's "trip stopped" screen: drive on to where the e-stop stopped it, with the
      * same checks as the menu's actions. A trip to the charger is the agent's own charge trip (it
      * docks; charge lock); any other point is `nav_point` again (routines lock). Empty = it went.
@@ -499,6 +479,11 @@ class Agent(
         trip.dismiss()
     }
 
+    /**
+     * Once per e-stop press (or Cancel on TRIP STOPPED): the navigation computer's address, for
+     * `POST /cmd/cancel_goal` (the call the phone's STOP uses, TESTED), as well as the serial
+     * `nav_cancel` ([CODE]) already sent. Null if nothing is owed or the address isn't known yet.
+     */
     fun takeNavCancel(): String? {
         if (!navCancelOwed) return null
         val ip = rosIp ?: return null
@@ -603,6 +588,18 @@ data class AgentState(
     }
 
     /** The section 6 live-state shape. `confirmed` stays false until a lamp read-back exists. */
+    /**
+     * What the robot's screen can show, with times in whole seconds and counters left out: two states
+     * with the same key draw the same. The app publishes a new state when this changes, or once a
+     * second, rather than every 100 ms tick (the screen used to redraw 10 times a second).
+     */
+    fun screenKey(): AgentState = copy(
+        wallMs = 0, rates = emptyMap(), framesGood = 0, framesBad = 0, junkBytes = 0,
+        lampLeftMs = lampLeftMs?.let { (it + 999) / 1000 }, countdownLeftMs = countdownLeftMs?.let { (it + 999) / 1000 },
+        runEndedAgoMs = runEndedAgoMs?.let { it / 1000 }, lastMovementAgoMs = lastMovementAgoMs?.let { it / 1000 },
+        bitAgoMs = bitAgoMs.mapValues { it.value / 1000 }, chargeWarningLeftMs = chargeWarningLeftMs?.let { (it + 999) / 1000 },
+    )
+
     fun toJson(): String = Json.obj(
         "api" to 1,
         "t" to wallMs,
