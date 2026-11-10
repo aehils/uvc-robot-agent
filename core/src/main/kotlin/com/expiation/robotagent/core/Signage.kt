@@ -124,7 +124,7 @@ object Signage {
  */
 object Say {
     fun countdown(seconds: Long, resume: Boolean = false) =
-        if (resume) "UV light resumes in $seconds seconds. Leave the room now."
+        if (resume) "UV lamps will switch back on in $seconds seconds. Leave the room now."
         else "UV disinfection starts in $seconds seconds. Leave the room now and close the door."
     const val ON = "Disinfection in progress. UV light. Stay out."
     const val PERSON = "Movement detected. UV lamps off."
