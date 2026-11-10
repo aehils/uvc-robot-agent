@@ -60,8 +60,12 @@ class FakeAgentRoutineTest {
             assertEquals(200, startRoutine(f).first)
             f.until(120_000) { it.agent.lamp.state is LampState.On }
             phone.leave()
-            val took = f.until(10_000) { it.agent.lamp.state !is LampState.On }
-            assertTrue("$took ms", took <= f.read { it.agent.t.leaseTimeoutMs } + 1_500)
+            val lastLease = f.read { it.agent.task.leaseAt!! }
+            f.until(10_000) { it.agent.lamp.state !is LampState.On }
+            // Polling sees the end of a 2.5 s simulation batch, not the actual OFF instant.
+            val offAt = f.read { it.agent.lamp.events.last { e -> e.what == "off" }.at }
+            val took = offAt - lastLease
+            assertTrue("$took ms from last lease", took in 0..(f.read { it.agent.t.leaseTimeoutMs } + 100))
             val reports = call(f.port, "GET", "/v1/reports").second
             assertTrue(reports, reports.contains("\"reason\":\"Lost the phone: lamps off\""))
             assertTrue(call(f.port, "GET", "/v1/state").second.contains("\"task\":null"))
