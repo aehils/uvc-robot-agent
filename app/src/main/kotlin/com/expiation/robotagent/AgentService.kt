@@ -57,6 +57,7 @@ object AgentHub {
     val pairingStatus = MutableStateFlow("")
     /** R15: where Wi-Fi setup is, for its screen. Holds no password. */
     val wifi = MutableStateFlow<WifiSetup.State>(WifiSetup.State.Idle)
+    internal val wifiConnection = MutableStateFlow(WifiConnection())
     @Volatile internal var service: AgentService? = null
     /** Cancel on the robot's TRIP STOPPED page. */
     fun cancelStoppedTrip() = service?.post { it.cancelStoppedTrip() }
@@ -149,6 +150,7 @@ class AgentService : Service() {
         // Leaving for any reason: lamps off first.
         SerialLink.writeOffNow(link.rawOut)
         AgentHub.service = null
+        AgentHub.wifiConnection.value = WifiConnection()
         http?.stop()
         nsdListener?.let { runCatching { nsd?.unregisterService(it) } }
         voice?.shutdown()
@@ -178,7 +180,11 @@ class AgentService : Service() {
                     lastLockRead = now
                 }
                 agent.tick(now)
-                if (now - lastWifiRead >= WIFI_READ_MS) { agent.onHeadWifi(headWifi.signal()); lastWifiRead = now }
+                if (now - lastWifiRead >= WIFI_READ_MS) {
+                    agent.onHeadWifi(headWifi.signal())
+                    AgentHub.wifiConnection.value = headWifi.connection()
+                    lastWifiRead = now
+                }
                 agent.hostnameToFetch(now)?.let { ip ->
                     Thread({ val body = RosHttp.hostname(ip); handler.post { agent.onHostnameHttp(body) } }, "http-hostname").start()
                 }

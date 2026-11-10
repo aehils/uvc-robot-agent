@@ -189,6 +189,8 @@ private fun SignalBand(word: String, level: Level) {
     }
 }
 
+internal val LocalWifiConnection = staticCompositionLocalOf { WifiConnection() }
+
 internal enum class MenuAction { PHONE, WIFI, ROUTINES, CHARGER, MAPS }
 internal val LocalMenuActions=staticCompositionLocalOf<(MenuAction)->Unit> { {} }
 /** Cancel on the TRIP STOPPED page. */
@@ -315,7 +317,7 @@ internal fun RobotMenuContent(state: AgentState?, sign: Sign, onEngineering: () 
         Spacer(Modifier.height(u(16)))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(u(12))) {
             MenuGridTile("Connect phone","phone",Modifier.weight(1f),!warning) {dispatch(MenuAction.PHONE)}
-            MenuGridTile("Wi-Fi","wifi",Modifier.weight(1f),!warning) {dispatch(MenuAction.WIFI)}
+            MenuGridTile("Wi-Fi","wifi",Modifier.weight(1f),!warning,connected=LocalWifiConnection.current.connected) {dispatch(MenuAction.WIFI)}
         }
         Spacer(Modifier.height(u(12)))
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(u(12))) {
@@ -335,14 +337,16 @@ internal fun RobotMenuContent(state: AgentState?, sign: Sign, onEngineering: () 
     }
 }
 
-@Composable private fun MenuGridTile(label:String,icon:String,modifier:Modifier,enabled:Boolean,onClick:()->Unit) {
-    val ink=if(enabled) SignColors.White else MenuMuted.copy(alpha=.5f)
-    Surface(onClick=onClick,enabled=enabled,color=Color(0xFF20445F),shape=RoundedCornerShape(u(16)),
-        border=BorderStroke(1.dp,MenuLine),modifier=modifier.height(u(112))) {
+@Composable private fun MenuGridTile(label:String,icon:String,modifier:Modifier,enabled:Boolean,connected:Boolean=false,onClick:()->Unit) {
+    val green=Color(0xFF70DDA6)
+    val ink=if(!enabled) MenuMuted.copy(alpha=.5f) else if(connected) green else SignColors.White
+    Surface(onClick=onClick,enabled=enabled,color=if(connected) Color(0xFF28516D) else Color(0xFF20445F),shape=RoundedCornerShape(u(16)),
+        border=BorderStroke(if(connected) 2.dp else 1.dp,if(connected) green else MenuLine),modifier=modifier.height(u(112))) {
         Column(Modifier.fillMaxSize().padding(horizontal=u(10)),horizontalAlignment=Alignment.CenterHorizontally,
             verticalArrangement=Arrangement.spacedBy(u(12),Alignment.CenterVertically)) {
             MenuGlyph(icon,ink,28)
             Text(label,color=ink,fontSize=t(19),fontWeight=FontWeight.Medium,textAlign=TextAlign.Center,maxLines=1)
+            if(connected) Text("Connected",color=ink,fontSize=t(13),maxLines=1)
         }
     }
 }

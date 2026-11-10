@@ -13,6 +13,18 @@ import android.provider.Settings
 import com.expiation.robotagent.core.HeadWifi
 import com.expiation.robotagent.core.WifiSetup
 
+/** Current head-unit connection, kept locally for the robot screen rather than sent to phones. */
+internal data class WifiConnection(val enabled:Boolean?=null,val connected:Boolean=false,val ssid:String?=null,val ip:String?=null) {
+    val status:String get()=when {enabled==null->"Checking Wi-Fi…";connected->"Connected";enabled==false->"Wi-Fi off";else->"Not connected"}
+    val network:String get()=if(connected) ssid ?: "Network name unavailable" else "No Wi-Fi network"
+    val hint:String? get()=when {
+        connected && ssid==null->"Android is hiding the network name. Open Manage Wi-Fi to check access."
+        enabled==false->"Open Manage Wi-Fi to connect the robot."
+        enabled==true && !connected->"Open Manage Wi-Fi and choose a network."
+        else->null
+    }
+}
+
 /**
  * R15, the head unit's side: list networks, join one, read back what it joined. Never logs a
  * network name or password.
@@ -46,6 +58,17 @@ class WifiHead(context: Context) {
         val ip = info.ipAddress.takeIf { it != 0 }?.let { "%d.%d.%d.%d".format(it and 0xff, it shr 8 and 0xff, it shr 16 and 0xff, it shr 24 and 0xff) }
         return ssid to ip
     }
+
+    /** Read association and an assigned address, without requiring internet validation. */
+    @Suppress("DEPRECATION")
+    internal fun connection():WifiConnection = try {
+        val enabled=wm.isWifiEnabled
+        val info=if(enabled) wm.connectionInfo else null
+        val name=info?.ssid?.removeSurrounding("\"")?.takeIf {it.isNotBlank() && it!=WifiManager.UNKNOWN_SSID && it!="<unknown ssid>"}
+        val ip=info?.ipAddress?.takeIf {it!=0}?.let { "%d.%d.%d.%d".format(it and 0xff,it shr 8 and 0xff,it shr 16 and 0xff,it shr 24 and 0xff) }
+        val connected=info?.supplicantState==SupplicantState.COMPLETED && ip!=null
+        WifiConnection(enabled,connected,name.takeIf {connected},ip.takeIf {connected})
+    } catch (_:Exception) { WifiConnection() }
 
     /** E10: this head unit's signal and band, for the state. Reads no network name. Never throws. */
     @Suppress("DEPRECATION")
