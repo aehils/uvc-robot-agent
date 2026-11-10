@@ -107,7 +107,7 @@ class SignageTest {
         assertEquals("UV LIGHT STARTS IN", Signage.of(first).title)
         assertEquals("UV LIGHT RESUMES IN", Signage.of(resume).title)
         assertEquals(Page.COUNTDOWN, Signage.of(resume).page)
-        assertTrue(Say.onEnter(resume.lamp, 9_100, true)!!.startsWith("UV light resumes in 10 seconds"))
+        assertTrue(Say.onEnter(resume.lamp, 9_100, true)!!.startsWith("UV lamps will switch back on in 10 seconds"))
         assertTrue(Say.onEnter(first.lamp, 15_000, false)!!.startsWith("UV disinfection starts in 15 seconds"))
     }
 
