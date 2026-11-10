@@ -218,12 +218,12 @@ private fun StatusBand(state: AgentState?, sign: Sign, onEngineering: () -> Unit
     val integrated = immersive(sign)
     val ink = if (integrated && sign.page != Page.UV_ON) SignColors.Black else SignColors.White
     val background = if (integrated || sign.title == "PHONE CONNECTION LOST") screenColor(sign) else SignColors.Ink
-    Row(Modifier.fillMaxWidth().height(u(72)).background(background).padding(horizontal = u(32)), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().height(u(72)).background(background).padding(start = u(16), end = u(32)), verticalAlignment = Alignment.CenterVertically) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.expiation_logo_white), contentDescription = "Expiation",
-                tint = ink, modifier = Modifier.width(u(56)).height(u(48)))
-            Spacer(Modifier.width(u(12)))
-            Text("Robot", color = ink, fontSize = t(22), fontWeight = FontWeight.Bold)
+                tint = ink, modifier = Modifier.width(u(48)).height(u(40)))
+            Spacer(Modifier.width(u(10)))
+            Text("Robot", color = ink, fontSize = t(26), fontWeight = FontWeight.Bold)
         }
         EStopIndicator(state, if (integrated) { if (sign.page == Page.UV_ON) SignColors.CautionYellow else Color(0xFF640014) } else Color(0xFFFF8196), emphasized = integrated && sign.page == Page.UV_ON)
         Spacer(Modifier.width(u(20)))
