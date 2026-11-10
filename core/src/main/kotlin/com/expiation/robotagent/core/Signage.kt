@@ -29,6 +29,9 @@ object Signage {
     /** How long the "UV off" page stays after a run ends, before READY. */
     const val AFTER_RUN_MS = 60_000L
 
+    /** `charge.state` words that show the charging screen: the wait before it sets off, and the trip. */
+    val CHARGE_TRIP = setOf("warning", "going")
+
     fun of(s: AgentState?): Sign {
         if (s == null) return Sign(Page.STARTING, Level.CALM, null, "STARTING")
         val faults = s.faults.mapNotNull { runCatching { Fault.valueOf(it) }.getOrNull() }
@@ -44,16 +47,16 @@ object Signage {
             lamp is LampState.Countdown -> Sign(Page.COUNTDOWN, Level.WARNING, "WARNING",
                 if (lamp.resume) "UV LIGHT RESUMES IN" else "UV LIGHT STARTS IN",
                 clock(s.countdownLeftMs), listOf("Leave the room now", "Close the door"))
-            // R14: the robot is about to move, or moving, by itself. Says so before it goes.
-            s.charge == "going" -> Sign(Page.TO_CHARGER, Level.CAUTION, null,
+            // R14: the robot is about to drive to charge by itself, or driving. One screen for the whole
+            // trip, no countdown: it says it's going when the wait starts, and again as it sets off ([Say]).
+            s.charge in CHARGE_TRIP -> Sign(Page.TO_CHARGER, Level.CAUTION, null,
                 if (isLowBatteryReturn(s)) "BATTERY LOW" else "GOING TO CHARGE")
             s.moving -> Sign(Page.MOVING, Level.CAUTION, "CAUTION", "ROBOT MOVING",
                 lines = listOfNotNull("Keep clear", s.taskLine, TaskEngine.PHONE_AWAY.takeIf { s.phoneAway }))
-            // Phase 2: between stops the robot may set off at any moment, so never READY.
+            // Phase 2, between stops: the routine's status is the page. "ROBOT STATUS" only tells the
+            // screen which layout to use; the status itself is the headline (Signs.kt WelcomeBody).
             s.taskLine != null -> Sign(Page.READY, Level.CALM, null, "ROBOT STATUS", lines = listOf(s.taskLine))
-            s.runEndedAgoMs != null && s.runEndedAgoMs < AFTER_RUN_MS &&
-                s.lastOffKind != OffKind.STOPPED &&
-                !(s.lastOffKind == OffKind.FAULT && s.lastOffReason == Fault.ESTOP.text) -> afterRun(s)
+            s.runEndedAgoMs != null && s.runEndedAgoMs < AFTER_RUN_MS && afterRunShown(s.lastOffKind, s.lastOffReason) -> afterRun(s)
             faults.any { it.hard && it != Fault.LOCKED && it != Fault.ESTOP } -> Sign(Page.NOT_READY, Level.INFO, null, "NOT READY",
                 lines = notReadyLines(faults))
             else -> Sign(Page.READY, Level.CALM, null, "READY",
@@ -69,8 +72,15 @@ object Signage {
         OffKind.STOPPED, null -> Sign(Page.UV_OFF, Level.INFO, null, "UV OFF", lines = listOf("Stopped"))
     }
 
+    /**
+     * Whether a run that ended this way gets an after-run page. A STOP and the e-stop go straight
+     * back to READY (the e-stop shows in the header), so they get no page, and no spoken line ([Say]).
+     */
+    fun afterRunShown(kind: OffKind?, reason: String?): Boolean =
+        kind != OffKind.STOPPED && !(kind == OffKind.FAULT && reason == Fault.ESTOP.text)
+
     /** A low reading alone never selects the low-battery return screen. */
-    fun isLowBatteryReturn(s: AgentState?): Boolean = s != null && s.charge == "going" &&
+    fun isLowBatteryReturn(s: AgentState?): Boolean = s != null && s.charge in CHARGE_TRIP &&
         (s.chargeWhy?.let { it == ChargeController.LOW } ?: (s.chargeReason?.startsWith(ChargeController.LOW) == true))
 
     /** E-stop is persistent header state, not a reason to eject a diagnostic/setup page. */
@@ -102,7 +112,8 @@ object Signage {
 
 /**
  * What the robot says aloud (R13), one line per change of lamp state. Wording lives here,
- * not in the app, so it is tested with the signs.
+ * not in the app, so it is tested with the signs. Every line goes with a page on the screen:
+ * nothing is said for a state that has no page (a STOP, the e-stop).
  */
 object Say {
     fun countdown(seconds: Long, resume: Boolean = false) =
@@ -112,13 +123,28 @@ object Say {
     const val PERSON = "Movement detected. UV lamps off."
     const val HELD = "Movement detected. Leave the room. UV light waits until nothing moves."
     const val OFF = "UV lamps off."
-    fun chargeWarning(seconds: Long, why: String = ChargeController.LOW) = "$why. The robot will move to its charger in $seconds seconds. Keep clear."
 
-    /** The line for entering [st], or null to stay quiet. [countdownLeftMs] for countdowns. */
-    fun onEnter(st: LampState, countdownLeftMs: Long?, wasRunning: Boolean): String? = when (st) {
+    /** R14, the wait before a charge trip: that it's going, never when (the screen shows no countdown). */
+    fun chargeSoon(why: String?) =
+        (if (why == ChargeController.LOW) "Battery low. " else "") + "The robot is about to go to its charger. Keep clear."
+    const val CHARGE_GO = "Going to the charger now. Keep clear."
+
+    /** The line for a charge trip's `charge.state` word becoming [word], or null to stay quiet. */
+    fun onChargeEnter(word: String, why: String?): String? = when (word) {
+        "warning" -> chargeSoon(why)
+        "going" -> CHARGE_GO
+        else -> null
+    }
+
+    /**
+     * The line for entering [st], or null to stay quiet. [countdownLeftMs] for countdowns;
+     * [offKind] and [offReason], how the run ended, for Off ([Signage.afterRunShown]).
+     */
+    fun onEnter(st: LampState, countdownLeftMs: Long?, wasRunning: Boolean,
+                offKind: OffKind? = null, offReason: String? = null): String? = when (st) {
         is LampState.Countdown -> countdown(((countdownLeftMs ?: 0) + 999) / 1000, st.resume)
         is LampState.On -> ON
         is LampState.PersonWait -> if (st.warned) HELD else PERSON
-        LampState.Off -> if (wasRunning) OFF else null
+        LampState.Off -> if (wasRunning && Signage.afterRunShown(offKind, offReason)) OFF else null
     }
 }

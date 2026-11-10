@@ -224,6 +224,13 @@ class ChargeController(private val t: Tuning, private val wire: Wire, private va
         wire.send(Cmd.DOCK_STOP)
     }
 
+    /** Why the trip was started ("Battery low", or what asked for it), while it waits or goes. */
+    val why: String? get() = when (val st = state) {
+        is State.Warning -> st.why
+        is State.Going -> st.why
+        else -> null
+    }
+
     /** For the phone: `ok`, `needed`, `locked`, `warning`, `going`, `failed`, `snoozed`. */
     val word: String get() = when (state) {
         State.Ok -> "ok"

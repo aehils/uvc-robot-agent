@@ -16,7 +16,6 @@ import android.util.Log
 import com.expiation.robotagent.core.Agent
 import com.expiation.robotagent.core.AgentState
 import com.expiation.robotagent.core.Api
-import com.expiation.robotagent.core.ChargeController
 import com.expiation.robotagent.core.Cmd
 import com.expiation.robotagent.core.FilePinStore
 import com.expiation.robotagent.core.FileSettingsStore
@@ -204,7 +203,8 @@ class AgentService : Service() {
         val v = voice ?: return
         if (st.javaClass != lastLampClass) {
             val left = (st as? LampState.Countdown)?.let { it.endsAt - now }
-            Say.onEnter(st, left, wasRunning = lastLampClass != null)?.let { v.speak(it) }
+            Say.onEnter(st, left, wasRunning = lastLampClass != null,
+                offKind = agent.lamp.lastOffKind, offReason = agent.lamp.lastOffReason)?.let { v.speak(it) }
             if (st is LampState.On) lastSpokeOnAt = now
             lastLampClass = st.javaClass
         } else if (st is LampState.On && now - lastSpokeOnAt > 30_000) {
@@ -212,11 +212,10 @@ class AgentService : Service() {
         }
     }
 
-    /** R14: say it out loud before the robot moves off by itself. */
+    /** R14: once as the wait before a charge trip starts (no timeline), once as it sets off. */
     private fun speakCharge() {
         val w = agent.charge.word
-        val why = (agent.charge.state as? ChargeController.State.Warning)?.why ?: ChargeController.LOW
-        if (w != lastChargeWord && w == "warning") voice?.speak(Say.chargeWarning(agent.t.chargeWarningMs / 1000, why))
+        if (w != lastChargeWord) Say.onChargeEnter(w, agent.charge.why)?.let { voice?.speak(it) }
         lastChargeWord = w
     }
 

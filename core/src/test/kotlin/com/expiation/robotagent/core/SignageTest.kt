@@ -127,6 +127,35 @@ class SignageTest {
         assertNull(Say.onEnter(LampState.Off, null, wasRunning = false))
     }
 
+    /** The charge trip: one screen for the wait and the drive; spoken as the wait starts and as it sets off, never with a time. */
+    @Test fun chargeTripSpeaksTwiceWithoutATimeline() {
+        val soon = Say.onChargeEnter("warning", ChargeController.LOW)!!
+        assertTrue(soon, soon.startsWith("Battery low.") && "about to go to its charger" in soon)
+        assertEquals(Say.CHARGE_GO, Say.onChargeEnter("going", ChargeController.LOW))
+        assertFalse("not said for a requested trip", Say.onChargeEnter("warning", "No phone for 60 s")!!.contains("Battery low"))
+        for (line in listOf(soon, Say.CHARGE_GO)) assertFalse(line, line.any { it.isDigit() } || "second" in line)
+        for (w in listOf("ok", "needed", "locked", "failed", "snoozed")) assertNull(w, Say.onChargeEnter(w, null))
+        for (w in Signage.CHARGE_TRIP) {
+            val sign = Signage.of(r.copy(charge = w, chargeWhy = ChargeController.LOW, chargeWarningLeftMs = 8_000))
+            assertEquals(w, Page.TO_CHARGER, sign.page)
+            assertEquals(w, "BATTERY LOW", sign.title)
+            assertNull(w, sign.big)
+        }
+    }
+
+    /** Every spoken line goes with a page: a STOP and the e-stop show READY, so nothing is said. */
+    @Test fun offIsSpokenOnlyWhenAnAfterRunPageShows() {
+        for ((kind, reason) in listOf(OffKind.TIME_UP to "Time up", OffKind.LOST_PHONE to "Lost the phone",
+                OffKind.FAULT to Fault.BUMPER.text)) {
+            assertEquals("$kind", Say.OFF, Say.onEnter(LampState.Off, null, wasRunning = true, offKind = kind, offReason = reason))
+            assertNotEquals("$kind", Page.READY, Signage.of(r.copy(lastOffKind = kind, lastOffReason = reason, runEndedAgoMs = 100)).page)
+        }
+        for ((kind, reason) in listOf(OffKind.STOPPED to "Stopped from a phone", OffKind.FAULT to Fault.ESTOP.text)) {
+            assertNull("$kind $reason", Say.onEnter(LampState.Off, null, wasRunning = true, offKind = kind, offReason = reason))
+            assertEquals("$kind $reason", Page.READY, Signage.of(r.copy(lastOffKind = kind, lastOffReason = reason, runEndedAgoMs = 100)).page)
+        }
+    }
+
     @Test fun pairingCodeNeverCoversAWarning() {
         for (p in listOf(Page.UV_ON, Page.COUNTDOWN, Page.PAUSED, Page.ESTOP, Page.MOVING)) assertFalse(p.name, Signage.canShowPairCode(p))
         assertTrue(Signage.canShowPairCode(Page.READY))

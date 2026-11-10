@@ -5,14 +5,14 @@ import org.junit.Test
 
 class ChargingSignageTest {
  @Test fun lowReadingAloneDoesNotShowAReturnScreen() {
-  for (charge in listOf("ok","needed","locked","failed","snoozed","warning")) {
+  for (charge in listOf("ok","needed","locked","failed","snoozed")) {
    val state=Samples.ready.copy(battery=10,charging=false,charge=charge,chargeWhy=ChargeController.LOW)
    assertFalse(charge,Signage.isLowBatteryReturn(state))
    assertNotEquals(Page.TO_CHARGER,Signage.of(state).page)
   }
  }
  @Test fun lowReturnHasNoVisibleCountdown() {
-  for(charge in listOf("going")) {
+  for(charge in listOf("warning","going")) {
    val state=Samples.ready.copy(battery=18,charging=false,charge=charge,chargeWhy=ChargeController.LOW,chargeWarningLeftMs=8000)
    assertTrue(Signage.isLowBatteryReturn(state))
    assertEquals("BATTERY LOW",Signage.of(state).title)
