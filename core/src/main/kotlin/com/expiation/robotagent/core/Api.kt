@@ -226,7 +226,8 @@ class MiniHttp(private val port: Int, private val api: Api) {
     private val pool = ThreadPoolExecutor(4, 4, 0L, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(16))
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
     val stream = StreamHub(
-        state = { api.handle("GET", "/v1/state", "").json },
+        // As the watcher's own GET /v1/state would be: its routines' rev, and it counts as a phone that's here.
+        state = { token, from -> api.handle("GET", "/v1/state", "", token, from).json },
         onMessage = { text, token -> api.streamMessage(text, token) },
     )
 
