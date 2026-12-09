@@ -35,8 +35,10 @@ class Api(
         if (call in NEEDS_TOKEN && !pairing.allows(token)) return Reply(401, Json.obj("ok" to false, "reasons" to listOf(PAIR_FIRST)))
         // R27: any call means someone is there. One that names its phone also ends R25's wait.
         val who = Json.field(body, "controller")?.takeIf { it.isNotBlank() && call in NEEDS_TOKEN }
-        onAgent { a -> a.phoneSeen(now(), who); OK }
-        return route(call, body, from)
+        // Which phone this is, so its routines stay while it's here ([PhoneRoutines]).
+        val caller = PhoneRoutines.keyOf(token, from)
+        onAgent { a -> a.phoneSeen(now(), who, caller); OK }
+        return route(call, body, from, caller)
     }
 
     /** A text message on the stream. Only `{"lease":"<controller>", "token"?}` means anything. */
@@ -47,12 +49,12 @@ class Api(
         return Json.obj("lease" to controller, "ok" to (r.code == 200), "reasons" to reasons)
     }
 
-    private fun route(call: String, body: String, from: String?): Reply = when (call) {
+    private fun route(call: String, body: String, from: String?, caller: String?): Reply = when (call) {
         "GET /v1/info" -> onAgent { a ->
             Reply(200, Json.obj("api" to 1, "agent" to version, "host" to a.rosHostname, "lampsUnlocked" to a.lampsUnlocked,
                 "pairingRequired" to pairing.required()))
         }
-        "GET /v1/state" -> onAgent { a -> Reply(200, a.snapshot(now(), wall()).toJson()) }
+        "GET /v1/state" -> onAgent { a -> Reply(200, a.snapshot(now(), wall(), caller).toJson()) }
         "POST /v1/stop", "POST /v1/lamp/off" -> onAgent { a ->
             a.stop("Stopped from a phone: " + (Json.field(body, "reason") ?: "no reason given").take(80), now())
             Reply(200, Json.obj("ok" to true))
@@ -108,7 +110,14 @@ class Api(
             }
         }
         // ---- Phase 2: routines and reports kept on the robot (R22), run on it (R20, R21)
-        "GET /v1/routines" -> onAgent { a -> Reply(200, Json.obj("routines" to Json.Raw(DisinfectionTask.listToJson(a.task.routines)))) }
+        // `routines`: saved on the robot. `phones` (added 2026-11-10): each connected phone's, newest first, `mine` for the caller's.
+        "GET /v1/routines" -> onAgent { a ->
+            Reply(200, Json.obj("routines" to Json.Raw(DisinfectionTask.listToJson(a.task.routines)),
+                "phones" to Json.Raw(a.task.phones.lists.joinToString(",", "[", "]") { p ->
+                    Json.obj("name" to p.name, "label" to p.label, "rev" to p.rev, "mine" to (p.key == caller),
+                        "count" to p.routines.size, "routines" to Json.Raw(DisinfectionTask.listToJson(p.routines)))
+                })))
+        }
         "GET /v1/reports" -> onAgent { a -> Reply(200, Json.obj("reports" to Json.Raw(TaskReport.listToJson(a.task.reports)))) }
         "POST /v1/routines/save" -> {
             val task = (Json.parseOrNull(body) as? Map<*, *>)?.get("task") as? Map<*, *>
@@ -120,7 +129,8 @@ class Api(
                 else Reply(200, Json.obj("ok" to true, "task" to Json.Raw(DisinfectionTask.toJson(saved))))
             }
         }
-        // {routines:[...], rev}: the phone that connected last hands over its whole list (see TaskEngine.replaceRoutines).
+        // {routines:[...], rev, name?, controller?}: a phone hands over its whole list, in place of its own last one
+        // only. Held while it's connected, apart from the routines saved on the robot, never saved ([PhoneRoutines]).
         "POST /v1/routines/replace" -> {
             val o = Json.parseOrNull(body) as? Map<*, *>
             val list = o?.get("routines") as? List<*>
@@ -128,9 +138,11 @@ class Api(
             else {
                 val parsed = list.mapNotNull { (it as? Map<*, *>)?.let { m -> runCatching { DisinfectionTask.fromJson(m) }.getOrNull() } }
                 val rev = (o["rev"] as? String)?.takeIf { it.isNotBlank() }
+                val name = (o["name"] as? String)?.takeIf { it.isNotBlank() }
+                val controller = (o["controller"] as? String)?.takeIf { it.isNotBlank() }
                 onAgent { a ->
-                    val kept = a.task.replaceRoutines(parsed, rev)
-                    Reply(200, Json.obj("ok" to true, "count" to kept.size, "rev" to a.task.routinesRev))
+                    val kept = a.task.replacePhoneRoutines(caller ?: "?", name, controller, parsed, rev, now())
+                    Reply(200, Json.obj("ok" to true, "count" to kept.routines.size, "rev" to kept.rev))
                 }
             }
         }
@@ -156,7 +168,7 @@ class Api(
                     a.task.setPoints(pts, o["pile"] as? String, o.containsKey("pile"))
                 }
                 val inline = (o["task"] as? Map<*, *>)?.let { runCatching { DisinfectionTask.fromJson(it) }.getOrNull() }
-                val task = inline ?: (o["id"] as? String)?.let { id -> a.task.routines.firstOrNull { it.id == id } }
+                val task = inline ?: (o["id"] as? String)?.let { id -> a.task.findRoutine(id, caller) }
                 if (task == null) Reply(404, Json.obj("ok" to false, "requestId" to requestId, "reasons" to listOf("No such routine on this robot")))
                 else {
                     val d = a.task.start(task, controller, requestId, a.robotNow(now()))

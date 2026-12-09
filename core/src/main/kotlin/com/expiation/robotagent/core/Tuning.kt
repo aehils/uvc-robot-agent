@@ -113,6 +113,12 @@ data class Tuning(
      * the lease either way.
      */
     val phoneAwayCarriesOn: Boolean = true,
+    /**
+     * A connected phone's routines stay on the robot's screen this long after its last call
+     * ([PhoneRoutines]). The phone reads the state 5 times a second, so 30 s is a phone gone, not
+     * a slow link: out of Wi-Fi, the app closed, or switched off. GUESS
+     */
+    val phoneRoutinesKeepMs: Long = 30_000L,
     /** A stop not reached is tried again for this long, then left out. The phone's TASK_RETRY_MS. CODE */
     val taskRetryMs: Long = 30_000L,
     /** Between tries. The phone's TASK_RETRY_GAP_MS. CODE */
