@@ -16,7 +16,6 @@
 #   agent task                          the routine under way, if any
 #   agent task-pause | task-end         pause / end the routine under way (never need a token)
 #   agent route-test <point> [point…]   ASKS FIRST. DRIVES THE ROBOT to each saved point in turn, lamps off, then the pile
-#   agent pin                set the PIN for Wi-Fi setup on the robot's screen (asked twice, never shown)
 #   agent wifi-perms         let the agent list networks and read the head unit's network name (location permission)
 #   agent uv <secs>          ASKS FIRST. Timed UV run from the laptop, holding the phone lease
 #   agent lease-drop <secs>  ASKS FIRST. UV run, then stop renewing the lease: how fast do lamps go off?
@@ -93,7 +92,7 @@ lease_loop() {  # renew every second while the run lasts; returns when lamp is o
 }
 
 cmd=${1:-}; shift || true
-case "$cmd" in install|start|check|home-on|home-off|boot-check|watch|state|sensor|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
+case "$cmd" in install|start|check|home-on|home-off|boot-check|watch|state|sensor|charge-unlock|charge-lock|settings|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
 case "$cmd" in
   install)
     [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
@@ -170,14 +169,6 @@ print(json.dumps({"task":task,"points":[{"name":p} for p in pts],"pile":"chargin
     body=$(printf '{"lowBattery":%s' "$(echo "$low" | tr -cd 0-9)")
     [ -n "${2:-}" ] && body="$body,\"chargePoint\":\"$(echo "$2" | tr -d '"\\')\""
     log "settings: $(post /v1/settings "$body}")"
-    ;;
-  pin)
-    read -r -s -p "New setup PIN (4-8 digits): " p1; echo
-    read -r -s -p "Again: " p2; echo
-    [ "$p1" = "$p2" ] || die "the two PINs differ"
-    echo "$p1" | grep -Eq '^[0-9]{4,8}$' || die "4 to 8 digits"
-    h=$(printf 'robotagent-pin:%s' "$p1" | shasum -a 256 | cut -d' ' -f1)
-    A "run-as $PKG sh -c 'echo $h > files/setup_pin'" && log "setup PIN set (only its hash is on the robot)"
     ;;
   wifi-perms) A pm grant $PKG android.permission.ACCESS_FINE_LOCATION && log "agent may list networks and read the head unit's network name" ;;
   uv)

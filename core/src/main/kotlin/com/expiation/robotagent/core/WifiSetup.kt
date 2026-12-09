@@ -1,8 +1,5 @@
 package com.expiation.robotagent.core
 
-import java.io.File
-import java.security.MessageDigest
-
 /**
  * R15: Wi-Fi setup from the robot's screen. The head unit joins first (Android, in the app),
  * then the same network and password go to the navigation computer over serial, then the
@@ -167,50 +164,5 @@ class WifiSetup(private val t: Tuning, private val wire: Wire) {
             val ssid = if (':' in body) body.substringBeforeLast(':').trim().ifEmpty { null } else null
             return ssid to ip
         }
-    }
-}
-
-/** Where the setup PIN's hash is kept. Set from the laptop (`tools/agent.sh pin`), never shown. */
-fun interface PinStore {
-    fun hash(): String?
-}
-
-class FilePinStore(private val file: File) : PinStore {
-    override fun hash(): String? = runCatching { file.readText().trim().lowercase() }.getOrNull()?.takeIf { it.length == 64 }
-}
-
-/**
- * The PIN in front of Wi-Fi setup (R15). [Tuning.pinTries] wrong in a row locks it for
- * [Tuning.pinLockoutMs]. With no PIN set, setup stays shut: there is no default PIN.
- */
-class PinGate(private val t: Tuning, private val store: PinStore, private val now: () -> Long) {
-    sealed interface Result {
-        data object Ok : Result
-        data object NotSet : Result
-        data class Wrong(val triesLeft: Int) : Result
-        data class LockedOut(val leftMs: Long) : Result
-    }
-
-    private var wrong = 0
-    private var lockedUntil = 0L
-
-    val isSet: Boolean get() = store.hash() != null
-
-    @Synchronized fun check(pin: String): Result {
-        val h = store.hash() ?: return Result.NotSet
-        val n = now()
-        if (n < lockedUntil) return Result.LockedOut(lockedUntil - n)
-        if (MessageDigest.isEqual(hash(pin).toByteArray(), h.toByteArray())) { wrong = 0; return Result.Ok }
-        wrong++
-        if (wrong >= t.pinTries) { wrong = 0; lockedUntil = n + t.pinLockoutMs; return Result.LockedOut(t.pinLockoutMs) }
-        return Result.Wrong(t.pinTries - wrong)
-    }
-
-    companion object {
-        /** Same as `tools/agent.sh pin`: SHA-256 of "robotagent-pin:" + the digits, in hex. */
-        fun hash(pin: String): String = MessageDigest.getInstance("SHA-256")
-            .digest("robotagent-pin:$pin".toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-
-        fun validPin(pin: String) = pin.length in 4..8 && pin.all { it in '0'..'9' }
     }
 }
