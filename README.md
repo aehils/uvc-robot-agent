@@ -56,7 +56,7 @@ export JAVA_HOME=~/Library/Java/JavaVirtualMachines/jbr-21.0.11/Contents/Home
 ./gradlew :core:test :app:assembleDebug
 ```
 
-Replay a raw capture through the agent's logic: `./gradlew -q :core:replay -Pcap=/path/cap.bin`.
+Replay a raw capture through the agent's logic: `./gradlew -q :core:replay -Pcap=/path/cap.bin.gz` (or an older raw `.bin`). The agent records compressed, a new file each hour, at most 64 MB and 7 days in all, and nothing while the head unit has under 512 MB free (`core/.../Capture.kt`).
 Dry-run `tools/agent.sh` with no robot: `./gradlew -q :core:fakeAgent`, then `AGENT_NO_ADB=1 tools/agent.sh watch` (or `stream`). Auto-charge: `AGENT_BATTERY=18 AGENT_CHARGE_UNLOCKED=1 ./gradlew -q :core:fakeAgent` (the simulated robot never moves, so the trip ends "didn't move"). The fake requires tokens, as the robot does: it prints the pairing code the robot would show, for `AGENT_NO_ADB=1 tools/agent.sh pair`; `AGENT_REQUIRE_PAIRING=0` turns that off. Routines: `AGENT_NAV=1 AGENT_SPEED=10 ./gradlew -q :core:fakeAgent` drives a simulated robot round Bed 1–3 and its pile (add `AGENT_PHONE_AWAY=1` for R28's switch), then `AGENT_NO_ADB=1 tools/agent.sh task` or `reports`.
 
 ## Not done yet
