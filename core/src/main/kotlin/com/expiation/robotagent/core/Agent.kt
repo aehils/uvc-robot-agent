@@ -349,6 +349,7 @@ class Agent(
         task.end(reason, robotNow(now))
         lampsOff(reason, now)
         charge.userStop(now)
+        trip.dismiss() // STOP after the e-stop means "don't go on": TRIP STOPPED is answered
     }
 
     private fun lampsOff(reason: String, now: Long, kind: OffKind = OffKind.STOPPED) {
@@ -534,6 +535,26 @@ class Agent(
         out.send(Cmd.NAV_CANCEL)
         navCancelOwed = true
         trip.dismiss()
+    }
+
+    /**
+     * A phone's Cancel (`POST /v1/trip/cancel`): calls off the trip under way whoever started it
+     * (the robot's screen, Resume, another phone, the agent's own charge trip or its warning), or
+     * answers TRIP STOPPED. A routine's trip is the routine's: end the routine. Empty = done.
+     */
+    fun cancelTrip(now: Long): List<String> {
+        lastNow = now
+        if (task.holdsRobot) return listOf("A routine is driving the robot: end the routine instead.")
+        val navigating = trip.goal != null || trip.toCharger || trip.stopped != null
+        if (!charge.active && !navigating) return listOf("The robot has no trip to cancel.")
+        if (charge.active) charge.userStop(now, "Cancelled from a phone")
+        if (navigating) {
+            out.send(Cmd.NAV_CANCEL)
+            if (trip.toCharger) out.send(Cmd.DOCK_STOP) // docking at the charger's approach point
+            navCancelOwed = true
+        }
+        trip.dismiss()
+        return emptyList()
     }
 
     /**

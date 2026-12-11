@@ -193,14 +193,20 @@ class Api(
                 Reply(if (why.isEmpty()) 200 else 409, Json.obj("ok" to why.isEmpty(), "reasons" to why))
             }
         }
+        // Trips this phone didn't send (the robot's screen, Resume, another phone, a charge trip):
+        // Cancel needs no token, like STOP; Resume drives, so it does.
+        "POST /v1/trip/cancel" -> onAgent { a -> answer(a.cancelTrip(now())) }
+        "POST /v1/trip/resume" -> onAgent { a -> answer(a.resumeStoppedTrip(now())) }
         else -> Reply(404, Json.obj("ok" to false, "reasons" to listOf("no such call")))
     }
+
+    private fun answer(why: List<String>) = Reply(if (why.isEmpty()) 200 else 409, Json.obj("ok" to why.isEmpty(), "reasons" to why))
 
     companion object {
         /** Section 6: tokens for these, and never for STOP, OFF, pairing or reading state. */
         val NEEDS_TOKEN = setOf("POST /v1/lamp/on", "POST /v1/lease", "POST /v1/sensor", "POST /v1/settings", "POST /v1/voice/test",
             "POST /v1/task/start", "POST /v1/task/resume", "POST /v1/routines/save", "POST /v1/routines/delete",
-            "POST /v1/routines/replace")
+            "POST /v1/routines/replace", "POST /v1/trip/resume")
         const val PAIR_FIRST = "Pair this phone with the robot first"
         const val WRONG_CODE = "Wrong code: check the robot's screen"
         const val CODE_EXPIRED = "This code has expired"
