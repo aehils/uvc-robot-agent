@@ -5,6 +5,14 @@ plugins {
     id 'app.cash.paparazzi'
 }
 
+// Release signing (docs/RELEASE_SIGNING.md): the key is never in the repo and never only on one Mac.
+// A properties file names the keystore; passwords come from it or from the environment. Without
+// it, release builds come out unsigned and nothing else changes.
+def signingFile = file(project.findProperty('expiation.signing') ?: System.getenv('EXPIATION_SIGNING') ?: "${System.getProperty('user.home')}/.expiation/signing.properties")
+def signing = new Properties()
+if (signingFile.exists()) signingFile.withInputStream { signing.load(it) }
+def signingReady = signing['storeFile'] != null
+
 android {
     namespace 'com.expiation.robotagent'
     compileSdk 35
@@ -21,9 +29,24 @@ android {
         }
     }
 
+    signingConfigs {
+        if (signingReady) {
+            release {
+                storeFile file(signing['storeFile'])
+                storePassword signing['storePassword'] ?: System.getenv('EXPIATION_STORE_PASSWORD')
+                keyAlias 'robotagent'
+                keyPassword signing['keyPassword'] ?: System.getenv('EXPIATION_KEY_PASSWORD') ?: signing['storePassword'] ?: System.getenv('EXPIATION_STORE_PASSWORD')
+            }
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            // The robot tools' engineering switches use run-as, which needs this. adb on this
+            // head unit is root anyway, so it opens nothing new.
+            debuggable true
+            if (signingReady) signingConfig signingConfigs.release
         }
     }
 
