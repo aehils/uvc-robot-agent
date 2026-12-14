@@ -142,6 +142,42 @@ class TripControlsTest {
         assertEquals(Page.TRIP_STOPPED, page(s))
     }
 
+    @Test fun thePhonesOwnStopOnSeeingTheEstopKeepsItTheEstops() {
+        // Phones send STOP when they see the e-stop pressed: here while the robot already knows.
+        val s = Sim().started()
+        s.feed("nav_result{1 0 Point 1 6.3 0.0}")
+        s.run(300)
+        s.setCore(button = 0); s.run(500)
+        api(s).handle("POST", "/v1/stop", """{"reason":"e-stop pressed: trip cancelled"}""")
+        s.setCore(button = 1); s.run(500)
+        val json = s.agent.snapshot(s.now, 0).toJson()
+        assertTrue(json, json.contains("\"stoppedByEstop\":\"Point 1\""))
+    }
+
+    @Test fun aPhonesStopThatLandsJustBeforeTheRobotSeesTheEstopIsStillTheEstops() {
+        val s = Sim().started()
+        s.feed("nav_result{1 0 Point 1 6.3 0.0}")
+        s.run(300)
+        api(s).handle("POST", "/v1/stop", """{"reason":"e-stop pressed: trip cancelled"}""")
+        s.run(200)
+        s.setCore(button = 0); s.run(500)
+        s.setCore(button = 1); s.run(500)
+        val json = s.agent.snapshot(s.now, 0).toJson()
+        assertTrue(json, json.contains("\"stoppedByEstop\":\"Point 1\""))
+    }
+
+    @Test fun anEstopLongAfterAPhonesStopLeavesItThePhones() {
+        val s = Sim().started()
+        s.feed("nav_result{1 0 Point 1 6.3 0.0}")
+        s.run(300)
+        api(s).handle("POST", "/v1/stop", "{}")
+        s.run(TripTracker.PHONE_STOP_ESTOP_MS + 1_000)
+        s.setCore(button = 0); s.run(500)
+        s.setCore(button = 1); s.run(500)
+        val json = s.agent.snapshot(s.now, 0).toJson()
+        assertTrue("never offered to resume by itself", json.contains("\"stoppedByEstop\":null"))
+    }
+
     @Test fun lampOffFromAPhoneIsNotAStopOfTheTrip() {
         val s = Sim().started()
         s.feed("nav_result{1 0 Point 1 6.3 0.0}")

@@ -128,7 +128,7 @@ class Agent(
                 // released (2026-11-09: the robot drove on 0.5 s after release). Cancel it, whoever
                 // sent it: serial here, and the web API through [takeNavCancel].
                 if (pressed && core?.let { it.button == t.estopReleasedValue } == true) {
-                    trip.onEstopPressed()
+                    trip.onEstopPressed(now)
                     out.send(Cmd.NAV_CANCEL)
                     navCancelOwed = true
                 }
@@ -354,7 +354,9 @@ class Agent(
         task.end(reason, robotNow(now))
         lampsOff(reason, now)
         charge.userStop(now)
-        if (fromPhone && !routine) trip.onPhoneStop()
+        // Phones send STOP when they see the e-stop pressed: while it's down, the stop stays the e-stop's.
+        val estopDown = core?.let { it.button != t.estopReleasedValue } == true
+        if (fromPhone && !routine && !estopDown) trip.onPhoneStop(now)
     }
 
     private fun lampsOff(reason: String, now: Long, kind: OffKind = OffKind.STOPPED) {
