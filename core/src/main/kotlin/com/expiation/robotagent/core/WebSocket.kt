@@ -125,11 +125,14 @@ object WsFrame {
  * - nothing at all came from it for [silentMs] (we ping every [pingMs]; any client answers),
  * - it closes, errors, or breaks the protocol.
  *
- * [state] gives the state JSON; [onMessage] answers a text message from a watcher (a lease)
+ * [state] gives the state JSON for one watcher: its pairing token and address, so each phone sees
+ * its own parts (its routine list's `rev`) and counts as there while it watches, as a phone that
+ * reads `GET /v1/state` does. Watchers with the same token and address share one fetch a round.
+ * [onMessage] answers a text message from a watcher (a lease)
  * and returns the reply to send it, or null. Neither runs on a watcher's writer thread.
  */
 class StreamHub(
-    private val state: () -> String,
+    private val state: (token: String?, from: String?) -> String,
     private val onMessage: (text: String, upgradeToken: String?) -> String?,
     private val periodMs: Long = 200,
     private val pingMs: Long = 2_000,
@@ -151,13 +154,13 @@ class StreamHub(
             try {
                 Thread.sleep(periodMs)
                 if (watchers.isEmpty()) continue
-                val json = state()
                 val now = clock()
                 val ping = now - lastPing >= pingMs
                 if (ping) lastPing = now
+                val round = HashMap<Pair<String?, String?>, String>()
                 for (w in watchers) {
                     if (w.stale(now)) { w.drop(1001, "too slow"); continue }
-                    w.offer(json, ping)
+                    w.offer(round.getOrPut(w.token to w.from) { state(w.token, w.from) }, ping)
                 }
             } catch (_: InterruptedException) {
                 break
@@ -188,7 +191,9 @@ class StreamHub(
         reaper.schedule({ reaper.shutdown() }, 2, TimeUnit.SECONDS)
     }
 
-    private inner class Watcher(private val socket: Socket, private val input: InputStream, private val token: String?) {
+    private inner class Watcher(private val socket: Socket, private val input: InputStream, val token: String?) {
+        /** The phone's address, as an HTTP call gives it. */
+        val from: String? = socket.inetAddress?.hostAddress
         private val out: OutputStream = socket.getOutputStream()
         private val lock = Object()
         private var pending: String? = null

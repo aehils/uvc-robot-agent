@@ -35,7 +35,7 @@ Our app for the Reeman UVC robot's head unit. It owns the serial line to the rob
 
 ## Phone API
 
-HTTP on port 8765 and `WS /v1/stream` (the same state about 5 times a second). The contract and the full call list are in the private `NEXT_BUILDS.md`, "The agent's API today"; calls are only ever added to.
+HTTP on port 8765 and `WS /v1/stream` (the same state about 5 times a second, as the watcher's own `GET /v1/state` would give it: send the pairing token with the upgrade). The contract and the full call list are in the private `NEXT_BUILDS.md`, "The agent's API today"; calls are only ever added to.
 
 `GET /v1/state` (`AgentState.toJson()` in `Agent.kt`): `lamp{state, leftMs, countdownMs, confirmed, lastOffReason, unlocked}`, `sensor{mode, person, mask, lastSeenAgoMs, healthy}`, `robot{estop, moving, battery, charging}`, `ros{serial, hostname}`, `controller`, `faults[]`, `charge{…}`, `wifi{…}`, `voice{volume, floor}`, `task`, `lastReport`, `routines{…}`.
 
@@ -61,7 +61,7 @@ Dry-run `tools/agent.sh` with no robot: `./gradlew -q :core:fakeAgent`, then `AG
 
 ## Not done yet
 
-Robot checks of idle auto-charge and Wi-Fi setup (runbook AC1–AC5: docking without Reeman's Confirm dialog, the agent's own trip), routines run by the robot (AD3–AD6), the sensor rows that set the R9 times (2 and 3), being the home app (autostart, stage 2), and Phase 3 (R30–R33). The phone polls `GET /v1/state` rather than using the stream, and doesn't read `trip` yet.
+Robot checks of idle auto-charge and Wi-Fi setup (runbook AC1–AC5: docking without Reeman's Confirm dialog, the agent's own trip), routines run by the robot (AD3–AD6), the sensor rows that set the R9 times (2 and 3), being the home app (autostart, stage 2), and Phase 3 (R30–R33). The phone reads its state from the stream, polling `GET /v1/state` only while the stream is down and shows `trip` (a trip it didn't send) on Right Now.
 
 ## Robot menu shortcuts
 

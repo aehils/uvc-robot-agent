@@ -217,15 +217,15 @@ class ChargeController(private val t: Tuning, private val wire: Wire, private va
         }
     }
 
-    /** STOP from anywhere: a trip or its warning is called off, and none starts for a while. */
-    fun userStop(now: Long) {
+    /** STOP from anywhere (or a phone's Cancel, [why]): a trip or its warning is called off, and none starts for a while. */
+    fun userStop(now: Long, why: String = "Called off by STOP") {
         val wasAsked = asked != null
         asked = null
-        if (!active) { if (wasAsked) { state = State.Snoozed(now + t.chargeSnoozeMs); event(now, "stopped", "Called off by STOP") }; return }
+        if (!active) { if (wasAsked) { state = State.Snoozed(now + t.chargeSnoozeMs); event(now, "stopped", why) }; return }
         cancelTrip()
-        lastResult = "Called off by STOP"
+        lastResult = why
         state = State.Snoozed(now + t.chargeSnoozeMs)
-        event(now, "stopped", "Called off by STOP")
+        event(now, "stopped", why)
     }
 
     private fun cancelTrip() {

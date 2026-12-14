@@ -395,9 +395,22 @@ class TaskEngineTest {
             val saved = first.e.saveRoutine(task(TaskStop("Bed 1", 1)))!!
             assertTrue(first.e.deleteRoutine(saved.id))
             val restarted = robot(store = FileTaskStore(dir))
-            assertTrue(restarted.e.replaceRoutines(listOf(saved), "stale-phone").isEmpty())
+            // A phone still holding it: not shown under "On <phone>", and not saved on the robot again.
+            assertTrue(restarted.e.replacePhoneRoutines("t:phone", "Pixel", null, listOf(saved), "stale-phone", 0L).routines.isEmpty())
+            assertTrue(restarted.e.routines.isEmpty())
             assertTrue(saved.id in restarted.e.deletedRoutineIds)
         } finally { dir.deleteRecursively() }
+    }
+
+    @Test fun savingADeletedRoutineOnPurposeBringsItBack() {
+        val store = MemoryTaskStore()
+        val r = robot(store = store)
+        val saved = r.e.saveRoutine(task(TaskStop("Bed 1", 1)))!!
+        assertTrue(r.e.deleteRoutine(saved.id))
+        assertNotNull("Save to robot again", r.e.saveRoutine(saved))
+        assertEquals(listOf(saved.id), r.e.routines.map { it.id })
+        assertFalse("no longer marked deleted", saved.id in r.e.deletedRoutineIds)
+        assertFalse(saved.id in store.loadDeletedRoutineIds())
     }
 
     @Test fun reportsAreKeptOnTheRobotNewestFirst() {

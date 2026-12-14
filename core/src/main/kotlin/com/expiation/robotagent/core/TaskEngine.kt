@@ -95,49 +95,51 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
         val cancelledAt: Long? = null,
     )
 
-    // ------------------------------------------------------------------ routines kept on the robot (R22)
+    // ------------------------------------------------------------------ routines saved on the robot (R22)
 
     /**
-     * The fingerprint a phone sent with the list it gave in [replaceRoutines], shown in the state so
-     * a phone that connects again can see its list is already here and send nothing. Null after
-     * any other change, or when the running routine had to be kept.
+     * The connected phones' routines, held apart from [routines] (which no phone's list ever
+     * replaces) and never saved: see [PhoneRoutines].
      */
-    var routinesRev: String? = null; private set
+    val phones = PhoneRoutines(t.phoneRoutinesKeepMs)
 
     /**
-     * The routines of the phone that connected last, in place of the ones before (the robot keeps
-     * one phone's set, for its own screen). The routine under way stays until the next list. Lists
-     * with no name or no stops are left out.
+     * A connected phone's whole list ([PhoneRoutines.replace]), less any routine deleted on the robot's
+     * screen: that phone deletes its own copy when it sees `deletedIds`, so it isn't shown meanwhile.
      */
-    fun replaceRoutines(list: List<DisinfectionTask>, rev: String?): List<DisinfectionTask> {
-        val clean = list.map { t -> t.coerced().let { if (it.id.isBlank()) it.copy(id = UUID.randomUUID().toString()) else it } }
-            .filter { it.name.isNotEmpty() && it.stops.isNotEmpty() && it.id !in deletedRoutineIds }
-            .distinctBy { it.id }
-        val running = run?.task?.let { r -> routines.firstOrNull { it.id == r.id } }?.takeIf { r -> clean.none { it.id == r.id } }
-        routines = clean + listOfNotNull(running)
-        routinesRev = rev?.takeIf { running == null }
-        store.saveRoutines(routines)
-        return routines
-    }
+    fun replacePhoneRoutines(key: String, name: String?, controller: String?, list: List<DisinfectionTask>, rev: String?, now: Long) =
+        phones.replace(key, name, controller, list.filter { it.id !in deletedRoutineIds }, rev, now)
 
-    /** Adds [task], or replaces the saved one with its id; a blank id is a new one. Null if it has no name or stops. */
+    /** The routine [id], saved on the robot first, then from a connected phone (the caller's own, [key], first). */
+    fun findRoutine(id: String, key: String? = null): DisinfectionTask? =
+        routines.firstOrNull { it.id == id } ?: phones.find(id, key) ?: phones.find(id)
+
+    /**
+     * Adds [task], or replaces the saved one with its id; a blank id is a new one. Null if it has no name or stops.
+     * Saving one on purpose ("Save to robot") lifts an earlier deletion of its id.
+     */
     fun saveRoutine(task: DisinfectionTask): DisinfectionTask? {
         val r = task.coerced().let { if (it.id.isBlank()) it.copy(id = UUID.randomUUID().toString()) else it }
         if (r.name.isEmpty() || r.stops.isEmpty()) return null
+        if (r.id in deletedRoutineIds) {
+            deletedRoutineIds = deletedRoutineIds - r.id
+            store.saveDeletedRoutineIds(deletedRoutineIds)
+        }
         routines = if (routines.any { it.id == r.id }) routines.map { if (it.id == r.id) r else it } else routines + r
-        routinesRev = null
         store.saveRoutines(routines)
         return r
     }
 
-    /** Not the routine under way. */
+    /**
+     * Deletes a routine saved on the robot (not the one under way). Its id is remembered, and shown
+     * as `deletedIds`, so phones holding a copy delete theirs too.
+     */
     fun deleteRoutine(id: String): Boolean {
         if (run?.task?.id == id) return false
         val r = routines.firstOrNull { it.id == id } ?: return false
         deletedRoutineIds = deletedRoutineIds + id
         store.saveDeletedRoutineIds(deletedRoutineIds)
         routines = routines - r
-        routinesRev = null
         store.saveRoutines(routines)
         return true
     }
