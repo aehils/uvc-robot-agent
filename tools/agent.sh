@@ -238,8 +238,9 @@ print(json.dumps({"task":task,"points":[{"name":p} for p in pts],"pile":"chargin
   pull)
     mkdir -p "$RUN/agent_capture"
     adb -s "$SERIAL" pull /sdcard/Android/data/$PKG/files/capture/. "$RUN/agent_capture/" >/dev/null
-    ls -t "$RUN"/agent_capture/*.bin | head -3
-    latest=$(ls -t "$RUN"/agent_capture/*.bin | head -1)
+    # Compressed since 2026-12 (.bin.gz); older builds wrote raw .bin. `gunzip -c f.bin.gz > f.bin` for report.py.
+    ls -t "$RUN"/agent_capture/cap-*.bin* | head -3
+    latest=$(ls -t "$RUN"/agent_capture/cap-*.bin* | head -1)
     (cd "$REPO" && JAVA_HOME=${JAVA_HOME:-$HOME/Library/Java/JavaVirtualMachines/jbr-21.0.11/Contents/Home} ./gradlew -q :core:replay -Pcap="$latest") | tee -a "$LOG"
     ;;
   restore)

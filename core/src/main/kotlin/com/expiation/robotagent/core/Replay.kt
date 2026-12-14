@@ -79,6 +79,6 @@ object Replay {
 }
 
 fun main(args: Array<String>) {
-    if (args.isEmpty()) { System.err.println("usage: replay <capture.bin>..."); return }
-    for (a in args) { println("== $a"); print(Replay.run(File(a).readBytes())) }
+    if (args.isEmpty()) { System.err.println("usage: replay <capture.bin.gz | capture.bin>..."); return }
+    for (a in args) { println("== $a"); print(Replay.run(Capture.read(File(a)))) }
 }
