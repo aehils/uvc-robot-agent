@@ -123,7 +123,7 @@ class AgentService : Service() {
             override fun send(cmd: Out) { link.send(cmd); if (cmd == Cmd.LAMP_OFF) httpOffSoon() }
             override fun stopped() = link.stopped()
         }
-        agent = Agent(Tuning(), wire = wire, lampsUnlocked = true,
+        agent = Agent(Tuning(), wire = wire,
             chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")),
             tasksUnlocked = TasksUnlock.isUnlocked(this), taskStore = FileTaskStore(File(filesDir, "tasks")))
         link = SerialLink(

@@ -67,7 +67,7 @@ object Signage {
                     else -> "Stopped by the e-stop"
                 }))
             s.runEndedAgoMs != null && s.runEndedAgoMs < AFTER_RUN_MS && afterRunShown(s.lastOffKind, s.lastOffReason) -> afterRun(s)
-            faults.any { it.hard && it != Fault.LOCKED && it != Fault.ESTOP } -> Sign(Page.NOT_READY, Level.INFO, null, "NOT READY",
+            faults.any { it.hard && it != Fault.ESTOP } -> Sign(Page.NOT_READY, Level.INFO, null, "NOT READY",
                 lines = notReadyLines(faults))
             else -> Sign(Page.READY, Level.CALM, null, "READY",
                 lines = listOfNotNull(s.chargeReason.takeIf { s.charge in setOf("needed", "locked", "failed", "snoozed") }))
@@ -106,7 +106,7 @@ object Signage {
 
     /** With no serial data at all, the board and status faults just repeat it. */
     private fun notReadyLines(faults: List<Fault>): List<String> {
-        var f = faults.filter { it.hard && it != Fault.LOCKED && it != Fault.ESTOP }
+        var f = faults.filter { it.hard && it != Fault.ESTOP }
         if (Fault.SERIAL_DOWN in f) f = f - Fault.BOARD_SILENT - Fault.NO_CORE_DATA - Fault.NO_POSE
         return f.take(3).map { it.text }
     }

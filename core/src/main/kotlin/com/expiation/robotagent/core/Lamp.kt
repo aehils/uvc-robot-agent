@@ -5,7 +5,6 @@ enum class Source { SCREEN, PHONE, TASK }
 
 /** Reasons the lamps can't be on. [hard] faults end a run; PERSON pauses it (R9). */
 enum class Fault(val text: String, val hard: Boolean = true) {
-    LOCKED("Lamps are locked on this robot"),
     SERIAL_DOWN("No data from the robot's base"),
     BOARD_SILENT("The power board has gone quiet"),
     NO_CORE_DATA("No status from the robot's base"),
@@ -32,7 +31,6 @@ data class Session(
     val controller: String?,
     val lampMs: Long,
     val countdownMs: Long,
-    val acceptedAt: Long,
 )
 
 sealed interface LampState {
@@ -117,7 +115,7 @@ class LampController(private val t: Tuning, private val wire: Wire) {
             event(now, "refused", reasons.joinToString("; "))
             return d
         }
-        session = Session(requestId, source, controller, lampMs, countdownMs, now)
+        session = Session(requestId, source, controller, lampMs, countdownMs)
         leaseAt = now
         runOnMs = 0
         runPersonPauses = 0

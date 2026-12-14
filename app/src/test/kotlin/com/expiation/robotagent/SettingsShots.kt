@@ -27,7 +27,7 @@ class SettingsShots {
  @Test fun requestedScreens() {
   settings("R23")
   settings("R24",ToolsPage.LOG)
-  settings("R25",ToolsPage.TESTS,ready.copy(lampsUnlocked=true,faults=emptyList(),sensorMode=SensorTracker.Mode.ON))
+  settings("R25",ToolsPage.TESTS,ready.copy(faults=emptyList(),sensorMode=SensorTracker.Mode.ON))
   settings("R26",ToolsPage.CONNECTIONS,code="482913")
   wifi("R31",canRead=false,networks=emptyList(),ssid="")
   wifi("R32")
@@ -45,7 +45,7 @@ class SettingsShots {
   settings("R46",state=ready.copy(serialOk=false,faults=listOf("SERIAL_DOWN","NO_CORE_DATA")))
   settings("R47",ToolsPage.LOG,lines=emptyList())
   wifi("R49",password="example-only")
-  settings("R50",ToolsPage.TESTS,ready.copy(lampsUnlocked=true,sensorMode=SensorTracker.Mode.ON,sensorMask=4,person=true,bitAgoMs=mapOf(4 to 0L)))
+  settings("R50",ToolsPage.TESTS,ready.copy(sensorMode=SensorTracker.Mode.ON,sensorMask=4,person=true,bitAgoMs=mapOf(4 to 0L)))
   settings("R52",state=ready.copy(estop=true))
   capture("R53",ready.copy(estop=true)){Tools(ready.copy(estop=true)){WifiFrame(){WifiNetworkContent(networks=listOf("Robot network","Staff Wi-Fi"),ssid="Robot network")}}}
   settings("R55",ToolsPage.CONNECTIONS)

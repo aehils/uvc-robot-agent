@@ -99,7 +99,7 @@ class TripTest {
     }
 
     @Test fun aNewTripOrAUvRunClearsTheStoppedTrip() {
-        val s = Sim(unlocked = true).started()
+        val s = Sim().started()
         s.feed("nav_result{1 0 Point 1 6.3 0.0}")
         s.run(300)
         s.setCore(button = 0); s.run(500); s.setCore(button = 1); s.run(500)
@@ -146,7 +146,7 @@ class TripTest {
     }
 
     @Test fun resumeIsRefusedDuringAUvRun() {
-        val s = Sim(unlocked = true, tasksUnlocked = true).started()
+        val s = Sim(tasksUnlocked = true).started()
         stoppedOnTheWayTo(s, "Point 1")
         s.setCore(button = 1); s.run(500)
         // A UV run clears the stopped trip, so there is nothing to resume.

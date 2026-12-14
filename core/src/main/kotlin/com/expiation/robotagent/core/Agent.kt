@@ -24,8 +24,6 @@ class RateMeter(private val windowMs: Long = 5_000) {
 class Agent(
     val t: Tuning = Tuning(),
     private val wire: Wire,
-    /** Legacy simulation/JSON compatibility flag; the Android app always enables UV commands. */
-    val lampsUnlocked: Boolean = true,
     /** R14: the charge trip moves the robot, so it has its own development lock file. */
     var chargeUnlocked: Boolean = false,
     private val settingsStore: SettingsStore = MemorySettingsStore(),
@@ -68,9 +66,6 @@ class Agent(
         override fun lampsOff(reason: String, now: Long, kind: OffKind) = this@Agent.lampsOff(reason, now, kind)
         override fun goCharge(why: String, point: String?, now: Long) = charge.request(why, point, now)
     })
-    /** Any call from a phone or the laptop (R27: "no phone"). */
-    var lastPhoneAt: Long? = null; private set
-
     var lastFrameAt: Long? = null; private set
     var lastBoardAt: Long? = null; private set
     var core: Msg.Core? = null; private set
@@ -99,7 +94,6 @@ class Agent(
     fun start(now: Long) {
         lastNow = now
         startedAt = now
-        if (lastPhoneAt == null) lastPhoneAt = now
         if (task.run != null) task.end("The serial line was reopened", robotNow(now))
         if (lamp.session != null) { lamp.stop("The serial line was reopened", now, OffKind.FAULT); afterRun() }
         lamp.start(now)                 // R6: OFF first
@@ -262,14 +256,9 @@ class Agent(
     // R27 (no phone for 60 s: go to charge) and R25's "wait for a phone" were removed 2026-11-10 by the
     // user: the phone adds to the robot, it doesn't run it. The robot works the same with no phone.
 
-    /**
-     * Every call on the phone link. [controller]: a phone that said who it is (R25: it's back).
-     * [caller]: which phone ([PhoneRoutines.keyOf]), so its routines stay on the screen.
-     */
-    fun phoneSeen(now: Long, controller: String? = null, caller: String? = null) {
-        lastPhoneAt = now
+    /** Every call on the phone link. [caller]: which phone ([PhoneRoutines.keyOf]), so its routines stay on the screen. */
+    fun phoneSeen(now: Long, caller: String?) {
         task.phones.seen(caller, now)
-        if (controller != null) task.phoneBack()
     }
 
     /** The robot as the task engine sees it this tick. */
@@ -290,7 +279,6 @@ class Agent(
         val f = ArrayList<Fault>()
         if(now<localMapUntil) f+=Fault.MAP_CHANGING
         if(now<screenDriveUntil) f+=Fault.SCREEN_DRIVE
-        if (!lampsUnlocked) f += Fault.LOCKED
         if (lastFrameAt.let { it == null || now - it > t.serialSilentMs }) f += Fault.SERIAL_DOWN
         if (lastBoardAt.let { it == null || now - it > t.boardSilentMs }) f += Fault.BOARD_SILENT
         val c = core
@@ -332,7 +320,7 @@ class Agent(
     /** R8: the sensor goes on with the countdown, not with the lamps. */
     fun requestLamp(lampMs: Long, countdownMs: Long, source: Source, controller: String?, requestId: String, now: Long): Decision {
         lastNow = now
-        // A routine's runs are its own (R25: and nothing new while its phone is away).
+        // A routine's runs are its own.
         if (source != Source.TASK) {
             if (task.holdsRobot) return Decision(false, listOf("A routine is running"), requestId)
         }
@@ -449,7 +437,6 @@ class Agent(
             lastOffKind = lamp.lastOffKind,
             runEndedAgoMs = lamp.lastRunEndedAt?.let { now - it },
             controller = lamp.session?.controller,
-            lampsUnlocked = lampsUnlocked,
             sensorMode = sensor.mode,
             sensorMask = sensor.mask,
             person = personNow(now),
@@ -583,7 +570,6 @@ class Agent(
     }
 
     companion object {
-        const val WAIT_FOR_PHONE = "Waiting for a phone: the last routine ran without one"
         const val HOSTNAME_SERIAL_WAIT_MS = 3_000L
         const val HOSTNAME_RETRY_MS = 5_000L
         private val IPV4 = Regex("""\b(\d{1,3}\.){3}\d{1,3}\b""")
@@ -593,8 +579,9 @@ class Agent(
         fun parseHostname(body: String?): String? =
             ((Json.parseOrNull(body) as? Map<*, *>)?.get("hostname") as? String)?.trim()?.takeIf { HOSTNAME.matches(it) }
 
-        /** Faults that make a charge trip unsafe or blind. MOVING isn't one: the trip itself moves. */
+        /** `task.controller` for a routine started on the robot's own screen. */
         const val LOCAL_CONTROLLER="robot-screen"
+        /** Faults that make a charge trip unsafe or blind. MOVING isn't one: the trip itself moves. */
         val TRAVEL_BLOCKERS = setOf(Fault.MAP_CHANGING, Fault.ESTOP, Fault.BUMPER, Fault.CLIFF, Fault.SERIAL_DOWN, Fault.NO_CORE_DATA,
             Fault.NO_POSE, Fault.LOST_POSITION, Fault.SENSOR_FAULT, Fault.SCREEN_DRIVE)
 
@@ -622,7 +609,6 @@ data class AgentState(
     val lastOffKind: OffKind? = null,
     val runEndedAgoMs: Long? = null,
     val controller: String?,
-    val lampsUnlocked: Boolean,
     val sensorMode: SensorTracker.Mode,
     val sensorMask: Int,
     val person: Boolean,
@@ -687,7 +673,6 @@ data class AgentState(
         is LampState.PersonWait -> "paused_person"
     }
 
-    /** The section 6 live-state shape. `confirmed` stays false until a lamp read-back exists. */
     /**
      * What the robot's screen can show, with times in whole seconds and counters left out: two states
      * with the same key draw the same. The app publishes a new state when this changes, or once a
@@ -700,12 +685,16 @@ data class AgentState(
         bitAgoMs = bitAgoMs.mapValues { it.value / 1000 }, chargeWarningLeftMs = chargeWarningLeftMs?.let { (it + 999) / 1000 },
     )
 
+    /**
+     * The section 6 live-state shape. `confirmed` stays false until a lamp read-back exists.
+     * `lamp.unlocked` is always true: the development lamp lock is gone, the field stays for the contract.
+     */
     fun toJson(): String = Json.obj(
         "api" to 1,
         "t" to wallMs,
         "lamp" to Json.Raw(Json.obj(
             "state" to lampWord, "leftMs" to lampLeftMs, "countdownMs" to countdownLeftMs, "confirmed" to false,
-            "lastOffReason" to lastOffReason, "unlocked" to lampsUnlocked,
+            "lastOffReason" to lastOffReason, "unlocked" to true,
         )),
         "sensor" to Json.Raw(Json.obj(
             "mode" to sensorMode.name.lowercase(), "person" to person, "mask" to sensorMask,

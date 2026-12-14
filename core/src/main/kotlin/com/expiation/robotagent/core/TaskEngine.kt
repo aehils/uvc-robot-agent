@@ -44,9 +44,10 @@ interface TaskHost {
  * motion and the pose: arrived once still within [Tuning.arrivedMetres] of the point.
  *
  * The phone holds a lease on the routine, as on a Phase 1 lamp run. Lost for [Tuning.leaseTimeoutMs]:
- * with [Tuning.phoneAwayCarriesOn] off (the default, R28) the routine ends, lamps off; on, it
- * carries on (R24), the time away goes in the report (R26), and nothing new starts until a phone
- * is back (R25).
+ * with [Tuning.phoneAwayCarriesOn] on (the default since 2026-11-09, R28) it carries on (R24) and
+ * the time away goes in the report (R26); off, the routine ends, lamps off. A routine started on the
+ * robot's own screen renews its own lease. No phone is never a reason to hold anything back
+ * (R25's wait was removed 2026-11-10).
  */
 class TaskEngine(private val t: Tuning, private val wire: Wire, private val store: TaskStore, private val host: TaskHost) {
     var deletedRoutineIds: Set<String> = store.loadDeletedRoutineIds(); private set
@@ -60,10 +61,6 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
     /** Since when no phone has held the lease, while a routine runs; null while one does. */
     var awaySince: Long? = null; private set
     private var awayMs = 0L
-    /** R25: the last routine ran on without a phone; nothing new until one comes back. */
-    var awayLatched = false; private set
-    /** When the last routine ended (monotonic), for R27. */
-    var endedAt: Long? = null; private set
     /** The map's points as the phone last sent them; the robot can't read them itself. */
     var points: List<TaskPoint> = emptyList(); private set
     private var pointsKnown = false
@@ -197,7 +194,6 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
         leaseAt = r.now
         awaySince = null
         awayMs = 0
-        awayLatched = false
         run = TaskRun(tk, round = 1, index = 0, stage = TaskStage.Checking, results = emptyList())
         event(r.now, "started", "Task \"${tk.name}\" started: ${tk.stops.size} point(s)" +
             (if (tk.rounds > 1) " × ${tk.rounds} rounds" else "") + if (tk.lampsOff) ", lamps off" else ", ${tk.uvMinutes} min of UV")
@@ -221,12 +217,8 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
             event(now, "phone back", "Phone back after ${Signage.clock(now - it)}")
         }
         awaySince = null
-        awayLatched = false
         return true
     }
-
-    /** A phone has been in touch (R25): after a routine ran without one, things may start again. */
-    fun phoneBack() { if (run == null) awayLatched = false }
 
     /**
      * Holds the routine where it is: a trip is cancelled, and the lamps go off with the stop's UV
@@ -300,7 +292,6 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
         if (lease != null && r.now - lease > t.leaseTimeoutMs && awaySince == null) {
             if (!t.phoneAwayCarriesOn) return endTask("Lost the phone: lamps off", r, OffKind.LOST_PHONE)
             awaySince = lease
-            awayLatched = true
             event(r.now, "phone away", PHONE_AWAY)
         }
         when (val st = run.stage) {
@@ -564,14 +555,13 @@ class TaskEngine(private val t: Tuning, private val wire: Wire, private val stor
         event(r.now, "ended", "Task \"${run.task.name}\" ended: $reason. ${report.done} of ${report.total} stop(s) disinfected")
     }
 
-    /** The routine is over: the time away so far, and the lease with it. The R25 latch stays. */
+    /** The routine is over: the time away so far, and the lease with it. */
     private fun closeAway(now: Long): Long {
         awaySince?.let { awayMs += now - it }
         awaySince = null
         controller = null
         leaseAt = null
         lampRequestId = null
-        endedAt = now
         return awayMs
     }
 

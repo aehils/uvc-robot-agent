@@ -100,7 +100,7 @@ class ChargeController(private val t: Tuning, private val wire: Wire, private va
 
     /**
      * Go to charge once, whatever the battery reads: a routine that ends at the charger, low
-     * battery between stops, or R27 (no phone). Same warning, same STOP, same lock as R14, and no
+     * battery between stops, or Go to charger. Same warning, same STOP, same lock as R14, and no
      * idle wait. Cleared once the trip starts, fails or is called off, so it is never retried.
      */
     fun request(why: String, point: String?, now: Long) {

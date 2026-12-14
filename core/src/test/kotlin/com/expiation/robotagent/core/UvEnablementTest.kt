@@ -5,11 +5,12 @@ class UvEnablementTest {
  @Test fun freshAgentDoesNotRequireDevelopmentUnlock() {
   repeat(2) {
    val agent=Agent(wire=Wire {})
-   assertTrue(agent.lampsUnlocked)
    agent.start(1000)
    agent.tick(1100)
-   assertFalse(agent.faults(1100).contains(Fault.LOCKED))
    assertTrue(agent.faults(1100).contains(Fault.NO_CORE_DATA))
+   // The lamp lock is gone; the contract's fields stay, always true.
+   val lamp=(Json.parseOrNull(agent.snapshot(1100,0).toJson()) as Map<*,*>)["lamp"] as Map<*,*>
+   assertEquals(true,lamp["unlocked"])
   }
  }
  @Test fun estopStillBlocksEvenWithoutDevelopmentGate() {

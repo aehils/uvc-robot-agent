@@ -89,7 +89,6 @@ object SignColors {
     val DangerRed = Color(0xFFC8102E)
     val WarningOrange = Color(0xFFFF7900)
     val CautionYellow = Color(0xFFFFD100)
-    val UvViolet = Color(0xFF8E5CFF)
     val Black = Color(0xFF0B0B0C)
     val Ink = Color(0xFF102D46)
     val Calm = Color(0xFF102D46)
@@ -227,7 +226,7 @@ internal fun menuSeverity(state: AgentState?): MenuSeverity {
     if (state == null) return MenuSeverity.ATTENTION
     val failures = setOf("SERIAL_DOWN", "BOARD_SILENT", "NO_CORE_DATA", "SENSOR_FAULT", "SENSOR_NO_ANSWER", "BUMPER", "CLIFF", "LOST_POSITION")
     if (!state.serialOk || state.faults.any { it in failures } || state.charge == "failed") return MenuSeverity.FAULT
-    if (!state.lampsUnlocked || "LOCKED" in state.faults || state.estop == true || state.person ||
+    if (state.estop == true || state.person ||
         (state.battery ?: 0) <= (state.lowBattery ?: Tuning().lowBatteryDefault)) return MenuSeverity.ATTENTION
     return MenuSeverity.NORMAL
 }

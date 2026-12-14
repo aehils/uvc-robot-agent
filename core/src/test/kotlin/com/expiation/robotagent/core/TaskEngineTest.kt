@@ -52,7 +52,7 @@ class TaskEngineTest {
 
     private fun robot(t: Tuning = base, tasksUnlocked: Boolean = true, chargeUnlocked: Boolean = true, nav: SimNav = SimNav(),
                       store: TaskStore = MemoryTaskStore()): Robot {
-        val s = Sim(t, unlocked = true, chargeUnlocked = chargeUnlocked, nav = nav, tasksUnlocked = tasksUnlocked, taskStore = store).started()
+        val s = Sim(t, chargeUnlocked = chargeUnlocked, nav = nav, tasksUnlocked = tasksUnlocked, taskStore = store).started()
         s.agent.task.setPoints(SimNav.TASK_POINTS, "charging_pile", pileGiven = true)
         return Robot(s)
     }

@@ -24,12 +24,12 @@ class LayoutMenuShots {
   for((id,state) in views.filter {it.first!="R12"}) paparazzi.snapshot(id) {MaterialTheme(colorScheme=darkColorScheme()) {Signboard(state)}}
   paparazzi.snapshot("R18") {MaterialTheme(colorScheme=darkColorScheme()) {Signboard(ready,pairCode="482913")}}
   paparazzi.snapshot("R51") {MaterialTheme(colorScheme=darkColorScheme()) {Signboard(ready,pairExpired=true)}}
-  for((id,state) in listOf("R20" to ready.copy(lampsUnlocked=true,faults=emptyList()),"R21" to ready,"R22" to states[Page.NOT_READY]!!)) {
+  for((id,state) in listOf("R20" to ready.copy(faults=emptyList()),"R21" to ready,"R22" to states[Page.NOT_READY]!!)) {
    paparazzi.snapshot(id) {MaterialTheme(colorScheme=darkColorScheme()) {androidx.compose.foundation.layout.Box {Signboard(state);RobotMenuLayer(state,Signage.of(state),onEngineering={},onExit={},onDismiss={})}}}
   }
  }
  @Test fun severity() {
-  val good=Samples.ready.copy(lampsUnlocked=true,faults=emptyList())
+  val good=Samples.ready.copy(faults=emptyList())
   org.junit.Assert.assertEquals(MenuSeverity.NORMAL,menuSeverity(good))
   org.junit.Assert.assertEquals(MenuSeverity.NORMAL,menuSeverity(good.copy(moving=true)))
   org.junit.Assert.assertEquals(MenuSeverity.ATTENTION,menuSeverity(good.copy(battery=10)))
