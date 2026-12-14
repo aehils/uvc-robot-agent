@@ -2,7 +2,6 @@ plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
     id 'org.jetbrains.kotlin.plugin.compose'
-    id 'app.cash.paparazzi'
 }
 
 // Release signing (docs/RELEASE_SIGNING.md): the key is never in the repo and never only on one Mac.

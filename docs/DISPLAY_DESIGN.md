@@ -31,7 +31,7 @@ Personification is strongest in everyday interactions. Hazard screens retain dir
 
 HSE signage guidance informs legible instructions, colour plus shape and explicit warning words: https://www.hse.gov.uk/pubns/books/l64.htm . W3C contrast guidance provides a readability baseline: https://www.w3.org/WAI/WCAG21/Understanding/contrast-minimum.html . This is not a claim of signage certification; icons are custom drawn.
 
-Paparazzi captures all public states, pairing, resume, charging travel, battery warning boundaries and unknown data, service tools and Wi-Fi setup at mdpi and hdpi. The four-row contact sheet includes all sample states. The Android debug build is checked. Actual viewing distance, glare, physical emergency stop operation and voice audibility require validation on the robot.
+Which sign the screen shows for each state is checked in code (`SignageTest` in `core`). There are no screenshot tests (removed in December 2026): how the screens look is checked by eye, on the robot. The Android debug build is checked. Actual viewing distance, glare, physical emergency stop operation and voice audibility require validation on the robot.
 
 The everyday face has a brief blink approximately every 6.2 seconds and a subtle eight-second lighting cycle. Typography, layout, battery readings and hazard instructions remain steady. The existing two-second breathing UV border remains. Compose animation clocks honour the platform animation duration scale.
 

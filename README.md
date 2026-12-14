@@ -53,7 +53,7 @@ No network name and no address, ever. The engineering view shows it as "Head Wi-
 
 ```bash
 export JAVA_HOME=~/Library/Java/JavaVirtualMachines/jbr-21.0.11/Contents/Home
-./gradlew :core:test :app:assembleDebug
+./gradlew :core:test :app:testDebugUnitTest :app:assembleDebug
 ```
 
 Replay a raw capture through the agent's logic: `./gradlew -q :core:replay -Pcap=/path/cap.bin.gz` (or an older raw `.bin`). The agent records compressed, a new file each hour, at most 64 MB and 7 days in all, and nothing while the head unit has under 512 MB free (`core/.../Capture.kt`).
