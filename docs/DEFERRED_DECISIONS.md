@@ -11,7 +11,7 @@ Updated 9 November 2026. This is the review register for deliberately postponed 
 | D01 adb over Wi-Fi (root shell on port 5555) | **Off at delivery.** USB adb stays for updates and support | Packaging visit step (`ROBOT_PACKAGING_10MIN.md`) |
 | D01 the navigation computer's web API (no login: any device on the Wi-Fi can switch the lamps directly) | **Look into locking it** so only the head unit can reach it. We own the robot | Investigation, after delivery prep |
 | D01 authenticated transport (plain HTTP: a listener could copy a token) | **Add encryption later**: HTTPS on the phone link, with a robot certificate the phone trusts at pairing | Build later |
-| D02 PIN before Wi-Fi setup | **Closed: no PIN, permanently.** Changing networks stays easy at the robot. The dormant PIN utility may be removed | None |
+| D02 PIN before Wi-Fi setup | **Closed: no PIN, permanently.** Changing networks stays easy at the robot | The dormant PIN utility (`PinGate`, `agent pin`) was removed 2026-12-09 |
 
 Also decided 2026-11-10: the robot works the same with or without a phone (R25's wait and R27's no-phone charge removed); everything is enabled once installed (pairing, going to charge, routines); UV needs no development unlock.
 
@@ -44,7 +44,7 @@ Reason: this gate adds a separate credential to a basic connection/recovery task
 
 Current behavior: Manage Wi-Fi opens network selection directly. There is no setup-PIN prompt, wrong-PIN screen or PIN lockout in this workflow. The actual Wi-Fi password is still required where the network requires one. Existing UV-run restrictions on network changes and the display-first/navigation-second joining sequence remain.
 
-The reusable PIN storage/checking utility and laptop command are retained as dormant infrastructure. Setting that PIN does not currently protect this Wi-Fi screen. It must not be silently re-enabled.
+The reusable PIN storage/checking utility and laptop command were kept as dormant infrastructure until 2026-12-09, when they were removed (D02 closed). A `files/setup_pin` left on a robot from before is ignored.
 
 Revisit only if deployment shows a real need to restrict who changes the robot's network. Compare a PIN with lighter alternatives and an unrestricted recovery path. Evaluate how staff obtain/reset credentials, how a missing credential is handled and whether extra steps solve an observed problem.
 
