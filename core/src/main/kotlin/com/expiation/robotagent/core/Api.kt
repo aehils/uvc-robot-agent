@@ -240,7 +240,8 @@ class MiniHttp(private val port: Int, private val api: Api) {
         server = s
         Thread({
             while (!s.isClosed) {
-                val c = try { s.accept() } catch (e: Exception) { break }
+                // Only [stop] ends the phone link: anything else accept() throws is waited out.
+                val c = try { s.accept() } catch (e: Exception) { if (s.isClosed) break; Thread.sleep(100); continue }
                 clients += c
                 try {
                     pool.execute { serve(c) }

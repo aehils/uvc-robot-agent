@@ -36,7 +36,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -96,7 +99,8 @@ class AgentService : Service() {
     private val handler = Handler(thread.looper)
     private lateinit var agent: Agent
     private lateinit var link: SerialLink
-    private var http: MiniHttp? = null
+    /** Set on the main thread, or on the agent thread by a retry. */
+    @Volatile private var http: MiniHttp? = null
     internal lateinit var pairing: Pairing
     private var nsd: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
@@ -105,12 +109,22 @@ class AgentService : Service() {
     private var lastChargeWord = "ok"
     private var lastSpokeOnAt = 0L
     private var lastLogPush = 0L
-    private var lastBeat = 0L
     private var lastWifiRead = 0L
     private var lastLockRead = Long.MIN_VALUE / 2
     private var lastPublished = Long.MIN_VALUE / 2
     private var lastKey: AgentState? = null
     private val headWifi by lazy { WifiHead(this) }
+    @Volatile private var destroyed = false
+
+    /**
+     * The guardian's heartbeat, written off the agent thread so a slow flash write never delays a
+     * lamp tick. Each beat carries when the agent thread last finished a tick, not when the file was
+     * written: a stuck agent thread still goes stale for the guardian.
+     */
+    @Volatile private var tickAt = SystemClock.elapsedRealtime()
+    @Volatile private var tickMaybeLit = true
+    @Volatile private var tickRosIp: String? = null
+    private val beats: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "heartbeat").apply { isDaemon = true } }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -138,6 +152,9 @@ class AgentService : Service() {
             now = { SystemClock.elapsedRealtime() })
         voice = Voice(this, volume = { agent.settings.voiceVolume }) { AgentHub.voiceStatus.value = it }
         handler.post(tick)
+        beats.scheduleWithFixedDelay({
+            if (!destroyed) runCatching { Heartbeat.write(this, alive = true, maybeLit = tickMaybeLit, rosIp = tickRosIp, at = tickAt) }
+        }, 0, BEAT_MS, TimeUnit.MILLISECONDS)
         startHttp()
         startService(Intent(this, GuardianService::class.java))
         AgentHub.service = this
@@ -148,6 +165,9 @@ class AgentService : Service() {
     override fun onDestroy() {
         // Leaving for any reason: lamps off first.
         SerialLink.writeOffNow(link.rawOut)
+        destroyed = true
+        beats.shutdownNow()
+        runCatching { beats.awaitTermination(300, TimeUnit.MILLISECONDS) } // a beat in flight lands before the last one below
         AgentHub.service = null
         AgentHub.wifiConnection.value = WifiConnection()
         http?.stop()
@@ -192,10 +212,9 @@ class AgentService : Service() {
                 speakOnChange(now)
                 speakCharge()
                 AgentHub.wifi.value = agent.wifi.state
-                if (now - lastBeat >= 500) {
-                    Heartbeat.write(this@AgentService, alive = true, maybeLit = agent.lamp.maybeLit(now), rosIp = agent.rosIp)
-                    lastBeat = now
-                }
+                tickMaybeLit = agent.lamp.maybeLit(now)
+                tickRosIp = agent.rosIp
+                tickAt = now
                 // The screen redraws on a new state: only when something it shows changed, or once a second.
                 val snap = agent.snapshot(now, System.currentTimeMillis())
                 val key = snap.screenKey()
@@ -237,33 +256,52 @@ class AgentService : Service() {
     }
 
     /** "OFF goes every way" (section 6): also over the navigation computer's web API. */
-    private var httpOffPending = false
+    /** Set on the agent thread, cleared on the HTTP thread. */
+    private val httpOffPending = AtomicBoolean(false)
     private fun httpOffSoon() {
         val ip = agent.rosIp ?: return
-        if (httpOffPending) return
-        httpOffPending = true
+        if (!httpOffPending.compareAndSet(false, true)) return
         Thread({
-            try { RosHttp.lampsOff(ip) } finally { httpOffPending = false }
+            try { RosHttp.lampsOff(ip) } finally { httpOffPending.set(false) }
         }, "http-off").start()
     }
 
-    private fun startHttp() {
-        val api = Api(
+    private val api by lazy {
+        Api(
             onAgent = { block -> onAgentThread(block) },
             now = { SystemClock.elapsedRealtime() },
             wall = { System.currentTimeMillis() },
             version = BuildConfig.VERSION_NAME,
             pairing = pairing,
         )
+    }
+
+    /**
+     * The phone link, port [HTTP_PORT]. The robot boots straight into this app, so a failure here
+     * (the port still held by a dying process, the network not up yet) is tried again every
+     * [HTTP_RETRY_MS] rather than leaving the robot unreachable until a restart. Agent thread.
+     */
+    private fun startHttp() {
+        if (destroyed || http != null) return
+        val h = MiniHttp(HTTP_PORT, api)
         try {
-            http = MiniHttp(HTTP_PORT, api).also { it.start() }
+            h.start()
+            http = h
             registerNsd()
         } catch (e: Throwable) {
-            Log.e(TAG, "http failed", e)
-            AgentHub.link.value = "phone link failed: ${e.message}"
+            h.stop() // its stream thread started with it
+            Log.e(TAG, "http failed; trying again in ${HTTP_RETRY_MS / 1000} s", e)
+            AgentHub.link.value = "phone link failed: ${e.message}; trying again"
+            handler.postDelayed(::startHttp, HTTP_RETRY_MS)
         }
     }
 
+    /**
+     * Runs [block] on the agent thread for an HTTP call. After 2 s the phone is answered "agent busy",
+     * but the block still runs when the thread gets to it: a lamp or routine start may begin after
+     * that answer. Safe, because a repeated requestId gets the first decision and the phone adopts
+     * a run it sees in the state.
+     */
     private fun onAgentThread(block: (Agent) -> Reply): Reply {
         var r: Reply? = null
         val done = CountDownLatch(1)
@@ -290,16 +328,26 @@ class AgentService : Service() {
                 handler.postDelayed(advertise, 500); return@Runnable
             }
             agent.rosHostname?.let { info.setAttribute("host", it) }
-            val l = object : NsdManager.RegistrationListener {
-                override fun onServiceRegistered(s: NsdServiceInfo) {}
-                override fun onRegistrationFailed(s: NsdServiceInfo, e: Int) { Log.w(TAG, "nsd failed $e") }
-                override fun onServiceUnregistered(s: NsdServiceInfo) {}
-                override fun onUnregistrationFailed(s: NsdServiceInfo, e: Int) {}
-            }
-            nsdListener = l
-            runCatching { m.registerService(info, NsdManager.PROTOCOL_DNS_SD, l) }
+            advertiseNsd(m, info)
         }
         handler.postDelayed(advertise, 3_000) // give hostname:get a moment to answer
+    }
+
+    /** Registers [info], and tries again every [NSD_RETRY_MS] if that fails (phones also scan, but NSD is quicker). */
+    private fun advertiseNsd(m: NsdManager, info: NsdServiceInfo) {
+        if (destroyed) return
+        val l = object : NsdManager.RegistrationListener {
+            override fun onServiceRegistered(s: NsdServiceInfo) {}
+            override fun onRegistrationFailed(s: NsdServiceInfo, e: Int) {
+                Log.w(TAG, "nsd failed $e; trying again in ${NSD_RETRY_MS / 1000} s")
+                handler.postDelayed({ advertiseNsd(m, info) }, NSD_RETRY_MS)
+            }
+            override fun onServiceUnregistered(s: NsdServiceInfo) {}
+            override fun onUnregistrationFailed(s: NsdServiceInfo, e: Int) {}
+        }
+        nsdListener = l
+        runCatching { m.registerService(info, NsdManager.PROTOCOL_DNS_SD, l) }
+            .onFailure { handler.postDelayed({ advertiseNsd(m, info) }, NSD_RETRY_MS) }
     }
 
     /** R7: a crash sends OFF straight to the port before the process dies. */
@@ -307,6 +355,7 @@ class AgentService : Service() {
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { t, e ->
             SerialLink.writeOffNow(if (::link.isInitialized) link.rawOut else null)
+            destroyed = true // the heartbeat thread mustn't write "alive" over this
             runCatching { Heartbeat.write(this, alive = false, maybeLit = true, rosIp = if (::agent.isInitialized) agent.rosIp else null) }
             previous?.uncaughtException(t, e)
         }
@@ -327,6 +376,10 @@ class AgentService : Service() {
         const val PORT = "/dev/ttyS5"
         const val HTTP_PORT = 8765
         const val NSD_WAIT_MS = 15_000L
+        const val NSD_RETRY_MS = 10_000L
+        const val HTTP_RETRY_MS = 5_000L
+        /** How often the heartbeat file is written; the guardian calls it stale after [GuardianService.STALE_MS]. */
+        const val BEAT_MS = 500L
         /** E10: how often the head unit's Wi-Fi signal is read for the state. */
         const val WIFI_READ_MS = 2_000L
     }
@@ -427,13 +480,21 @@ object RequirePairing {
 /** Main process → guardian: "I'm alive" every 500 ms, and whether lamps could be lit. */
 object Heartbeat {
     fun file(c: Context) = File(c.filesDir, "heartbeat")
-    fun write(c: Context, alive: Boolean, maybeLit: Boolean, rosIp: String?) {
+    /** [at]: when the agent thread last ticked (the heartbeat thread), or now (the crash handler, shutdown). */
+    @Synchronized fun write(c: Context, alive: Boolean, maybeLit: Boolean, rosIp: String?, at: Long = SystemClock.elapsedRealtime()) {
         val f = file(c)
         val tmp = File(f.path + ".tmp")
-        tmp.writeText("${SystemClock.elapsedRealtime()} ${if (alive) 1 else 0} ${if (maybeLit) 1 else 0} ${rosIp ?: "-"}")
+        tmp.writeText("$at ${if (alive) 1 else 0} ${if (maybeLit) 1 else 0} ${rosIp ?: "-"}")
         tmp.renameTo(f)
     }
-    data class Beat(val at: Long, val alive: Boolean, val maybeLit: Boolean, val rosIp: String?)
+    data class Beat(val at: Long, val alive: Boolean, val maybeLit: Boolean, val rosIp: String?) {
+        /**
+         * The main process may be gone. A beat dated after [now] is from before a reboot (the clock
+         * restarts at zero, the file survives): stale too, or a main process that never got going
+         * after a power cut would look alive for ever.
+         */
+        fun stale(now: Long, staleMs: Long): Boolean = !alive || at > now || now - at > staleMs
+    }
     fun read(c: Context): Beat? = try {
         val p = file(c).readText().trim().split(' ')
         Beat(p[0].toLong(), p[1] == "1", p[2] == "1", p.getOrNull(3)?.takeIf { it != "-" })
