@@ -3,11 +3,11 @@ package com.expiation.robotagent
 import android.os.SystemClock
 import android.util.Log
 import com.aill.androidserialport.SerialPort
+import com.expiation.robotagent.core.Capture
 import com.expiation.robotagent.core.Cmd
 import com.expiation.robotagent.core.Out
 import com.expiation.robotagent.core.WriteQueue
 import java.io.File
-import java.io.FileOutputStream
 import java.io.OutputStream
 import java.util.concurrent.TimeUnit
 
@@ -60,7 +60,7 @@ class SerialLink(
                     port = it
                     portCheck = PortCheck.fix(path)
                     onStatus("open: $portCheck")
-                    capture = Capture.open(captureDir)
+                    capture = runCatching { Capture(captureDir) }.getOrNull()
                     onOpen()
                 }
             } catch (e: Throwable) {
@@ -144,25 +144,4 @@ object PortCheck {
         val text = p.inputStream.bufferedReader().readText()
         if (p.waitFor(3, TimeUnit.SECONDS) && p.exitValue() == 0) text else null
     } catch (_: Throwable) { null }
-}
-
-/**
- * Raw copy of every byte read, so phase0_tools/report.py and frames.py work on the
- * agent's own recordings. One file per port opening, oldest deleted past 200 MB.
- */
-class Capture private constructor(private val out: FileOutputStream) {
-    fun write(b: ByteArray, n: Int) = try { out.write(b, 0, n) } catch (_: Throwable) {}
-    fun close() = try { out.close() } catch (_: Throwable) {}
-
-    companion object {
-        fun open(dir: File): Capture? = try {
-            dir.mkdirs()
-            val files = dir.listFiles { f -> f.name.endsWith(".bin") }?.sortedBy { it.name } ?: emptyList()
-            var total = files.sumOf { it.length() }
-            for (f in files) { if (total < 200L * 1024 * 1024) break; total -= f.length(); f.delete() }
-            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
-            File(dir, "cap-$stamp.meta").writeText("mac_start=${System.currentTimeMillis() / 1000.0}\nclock=head unit\n")
-            Capture(FileOutputStream(File(dir, "cap-$stamp.bin")))
-        } catch (_: Throwable) { null }
-    }
 }

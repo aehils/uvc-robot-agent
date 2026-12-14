@@ -1,7 +1,7 @@
 #!/bin/bash
 # Laptop driver for the Robot Agent on the head unit. Same conventions as phase0_tools/p0.sh.
 #
-#   agent install            build-free: install the debug APK already built
+#   agent install            build-free: install the APK already built (release if built, else debug; AGENT_APK= to choose)
 #   agent start              stop Reeman's apps and any p0 capture, start the agent, forward port 8765
 #   agent check              who holds ttyS5, agent processes, its state in one line
 #   agent watch              that line every second (Ctrl-C to stop)
@@ -16,7 +16,6 @@
 #   agent task                          the routine under way, if any
 #   agent task-pause | task-end         pause / end the routine under way (never need a token)
 #   agent route-test <point> [point…]   ASKS FIRST. DRIVES THE ROBOT to each saved point in turn, lamps off, then the pile
-#   agent pin                set the PIN for Wi-Fi setup on the robot's screen (asked twice, never shown)
 #   agent wifi-perms         let the agent list networks and read the head unit's network name (location permission)
 #   agent uv <secs>          ASKS FIRST. Timed UV run from the laptop, holding the phone lease
 #   agent lease-drop <secs>  ASKS FIRST. UV run, then stop renewing the lease: how fast do lamps go off?
@@ -36,7 +35,8 @@ SERIAL=${P0_SERIAL:-8be95682f39bdcf8}
 PKG=com.expiation.robotagent
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$HERE/.."
-APK="$REPO/app/build/outputs/apk/debug/app-debug.apk"
+RELEASE_APK="$REPO/app/build/outputs/apk/release/app-release.apk"
+APK="${AGENT_APK:-$([ -f "$RELEASE_APK" ] && echo "$RELEASE_APK" || echo "$REPO/app/build/outputs/apk/debug/app-debug.apk")}"
 RUN="${AGENT_RUN:-$HOME/Documents/laboratory/employment/expiation intl/reemanSDK/build_mobile/beta/phase0_runs/$(date +%F)}"
 mkdir -p "$RUN"
 LOG="$RUN/agent_log.txt"
@@ -93,11 +93,15 @@ lease_loop() {  # renew every second while the run lasts; returns when lamp is o
 }
 
 cmd=${1:-}; shift || true
-case "$cmd" in install|start|check|home-on|home-off|boot-check|watch|state|sensor|charge-unlock|charge-lock|settings|pin|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
+case "$cmd" in install|start|check|home-on|home-off|boot-check|watch|state|sensor|charge-unlock|charge-lock|settings|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
 case "$cmd" in
   install)
-    [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
-    adb -s "$SERIAL" install -r "$APK" | tee -a "$LOG"
+    [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleRelease (signed: docs/RELEASE_SIGNING.md)"
+    case "$APK" in *unsigned*) die "$APK is unsigned: set up the release key (docs/RELEASE_SIGNING.md)";; esac
+    log "installing $(basename "$APK") sha256 $(shasum -a 256 "$APK" | cut -c1-16)"
+    out=$(adb -s "$SERIAL" install -r "$APK" 2>&1); echo "$out" | tee -a "$LOG"
+    case "$out" in *UPDATE_INCOMPATIBLE*|*signatures\ do\ not\ match*)
+      die "the robot's agent is signed with another key (the old Mac debug key?). Switching keys means 'agent remove' first, which wipes pairings, routines and settings on the robot: see docs/RELEASE_SIGNING.md";; esac
     ;;
   start)
     A "ps -A -o ARGS | grep -q '^cat /dev/ttyS5'" && die "a p0 capture is reading ttyS5: run 'p0 rec stop' first"
@@ -171,14 +175,6 @@ print(json.dumps({"task":task,"points":[{"name":p} for p in pts],"pile":"chargin
     [ -n "${2:-}" ] && body="$body,\"chargePoint\":\"$(echo "$2" | tr -d '"\\')\""
     log "settings: $(post /v1/settings "$body}")"
     ;;
-  pin)
-    read -r -s -p "New setup PIN (4-8 digits): " p1; echo
-    read -r -s -p "Again: " p2; echo
-    [ "$p1" = "$p2" ] || die "the two PINs differ"
-    echo "$p1" | grep -Eq '^[0-9]{4,8}$' || die "4 to 8 digits"
-    h=$(printf 'robotagent-pin:%s' "$p1" | shasum -a 256 | cut -d' ' -f1)
-    A "run-as $PKG sh -c 'echo $h > files/setup_pin'" && log "setup PIN set (only its hash is on the robot)"
-    ;;
   wifi-perms) A pm grant $PKG android.permission.ACCESS_FINE_LOCATION && log "agent may list networks and read the head unit's network name" ;;
   uv)
     secs=${1:?seconds}; fwd
@@ -238,8 +234,9 @@ print(json.dumps({"task":task,"points":[{"name":p} for p in pts],"pile":"chargin
   pull)
     mkdir -p "$RUN/agent_capture"
     adb -s "$SERIAL" pull /sdcard/Android/data/$PKG/files/capture/. "$RUN/agent_capture/" >/dev/null
-    ls -t "$RUN"/agent_capture/*.bin | head -3
-    latest=$(ls -t "$RUN"/agent_capture/*.bin | head -1)
+    # Compressed since 2026-12 (.bin.gz); older builds wrote raw .bin. `gunzip -c f.bin.gz > f.bin` for report.py.
+    ls -t "$RUN"/agent_capture/cap-*.bin* | head -3
+    latest=$(ls -t "$RUN"/agent_capture/cap-*.bin* | head -1)
     (cd "$REPO" && JAVA_HOME=${JAVA_HOME:-$HOME/Library/Java/JavaVirtualMachines/jbr-21.0.11/Contents/Home} ./gradlew -q :core:replay -Pcap="$latest") | tee -a "$LOG"
     ;;
   restore)

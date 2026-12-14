@@ -24,7 +24,18 @@ import java.util.UUID
 
 internal data class RobotMapChoice(val id:String,val name:String)
 internal data class MapChoices(val items:List<RobotMapChoice>,val current:String?,val mapping:Boolean=false)
-internal data class RoutineChoices(val items:List<DisinfectionTask>)
+/** One connected phone's routines on the robot's screen: [key] is its [PhoneRoutines] key, [label] "On <phone>". */
+internal data class PhoneRoutineChoice(val key:String,val label:String,val items:List<DisinfectionTask>)
+/**
+ * Menu → Routines: [items] saved on this robot, then each connected phone's ([phones]), in their own
+ * sections. A choice is a saved routine's id, or [choiceOf] for a phone's.
+ */
+internal data class RoutineChoices(val items:List<DisinfectionTask>,val phones:List<PhoneRoutineChoice> = emptyList()) {
+ data class Pick(val phone:String?,val task:DisinfectionTask)
+ val all:List<Pair<String,Pick>> get()=items.map {it.id to Pick(null,it)}+phones.flatMap {p->p.items.map {choiceOf(p.key,it.id) to Pick(p.key,it)}}
+ fun pick(choice:String?):Pick? =choice?.let {c->all.firstOrNull {it.first==c}?.second}
+ companion object {fun choiceOf(phone:String,id:String)="phone\u001F$phone\u001F$id"}
+}
 
 /**
  * Small one-shot requests to the navigation computer. Only the map pages ([MapStudio],
@@ -107,19 +118,20 @@ internal object RobotShortcuts {
  }
  fun deleteMap(id:String)=manageMap(id,"/cmd/trash_map")
  fun restoreMap(id:String)=manageMap(id,"/cmd/restore_map")
- fun routines():RoutineChoices=RoutineChoices(agent().call {it.task.routines.toList()} ?: error("The robot is not responding."))
  fun deleteRoutine(id:String) {
   val deleted=agent().call {it.task.deleteRoutine(id)} ?: error("The robot is not responding.")
   check(deleted) {"This routine is running or has already been deleted. Refresh and try again."}
  }
- fun startRoutine(id:String):List<String> {
+ fun routines():RoutineChoices=agent().call {a->RoutineChoices(a.task.routines.toList(),a.task.phones.lists.map {PhoneRoutineChoice(it.key,it.label,it.routines)})} ?: error("The robot is not responding.")
+ /** [phone]: the phone the routine is on ([PhoneRoutines] key); null: saved on the robot. Either runs the same way. */
+ fun startRoutine(id:String,phone:String?=null):List<String> {
   val service=agent();val ip=address();val raw=obj(request(ip,"/reeman/position"))["waypoints"] as? List<*> ?: emptyList<Any>()
   var pile:String?=null
   val points=raw.mapNotNull {value->val point=value as? Map<*,*> ?: return@mapNotNull null;val name=point["name"] as? String ?: return@mapNotNull null
    if(name=="charging_pile" || (point["type"] as? String).orEmpty().contains("charg",ignoreCase=true)) pile=name
    val pose=point["pose"] as? Map<*,*>
    TaskPoint(name,(pose?.get("x") as? Number)?.toDouble(),(pose?.get("y") as? Number)?.toDouble())}
-  return service.call {it.startLocalRoutine(id,points,pile,UUID.randomUUID().toString(),SystemClock.elapsedRealtime()).reasons} ?: listOf("The robot is not responding.")
+  return service.call {it.startLocalRoutine(id,points,pile,UUID.randomUUID().toString(),SystemClock.elapsedRealtime(),phone).reasons} ?: listOf("The robot is not responding.")
  }
  fun charge():List<String> = agent().call {it.requestLocalCharge(SystemClock.elapsedRealtime())} ?: listOf("The robot is not responding.")
 }
@@ -162,7 +174,7 @@ internal enum class MapPage { NEW_MAP, POINTS }
    when(action) {MenuAction.MAPS->RobotShortcuts.maps();MenuAction.ROUTINES->RobotShortcuts.routines();else->RobotShortcuts.charge()}
   }.let {value->when(value) {
    is MapChoices->{maps=value;selected=value.current}
-   is RoutineChoices->{routines=value;selected=value.items.firstOrNull()?.id}
+   is RoutineChoices->{routines=value;selected=value.all.firstOrNull()?.first}
    is List<*>->{if(value.isEmpty()) onDone() else notice=value.joinToString("\n")}
    else->Unit
   }} } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
@@ -176,7 +188,8 @@ internal enum class MapPage { NEW_MAP, POINTS }
   scope.launch {
    busy=true;notice=null
    try {
-    val errors=withContext(Dispatchers.IO) {if(action==MenuAction.MAPS) {RobotShortcuts.useMap(id);emptyList()} else RobotShortcuts.startRoutine(id)}
+    val errors=withContext(Dispatchers.IO) {if(action==MenuAction.MAPS) {RobotShortcuts.useMap(id);emptyList()}
+     else routines?.pick(id)?.let {RobotShortcuts.startRoutine(it.task.id,it.phone)} ?: listOf("This routine is no longer listed. Refresh the list.")}
     if(errors.isEmpty()) onDone()
     else notice=errors.joinToString("\n")
    } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
@@ -193,7 +206,7 @@ internal enum class MapPage { NEW_MAP, POINTS }
    try {
     withContext(Dispatchers.IO) {RobotShortcuts.deleteRoutine(id)}
     routines=withContext(Dispatchers.IO) {RobotShortcuts.routines()}
-    if(selected==id) selected=routines?.items?.firstOrNull()?.id
+    if(selected==id) selected=routines?.all?.firstOrNull()?.first
    } catch(cancelled:kotlinx.coroutines.CancellationException) {throw cancelled}
    catch(e:Exception) {notice=e.message ?: "Could not delete the routine."}
    finally {busy=false}
@@ -218,9 +231,9 @@ internal enum class MapPage { NEW_MAP, POINTS }
    Text(if(loading) "Requesting return to charger…" else notice ?: "Request sent",color=ToolsColors.Muted,fontSize=22.sp)
    if(!loading) TextButton(onClick=onRefresh){Text("Try again",color=ToolsColors.Accent,fontSize=18.sp)}
   } else {
-   val choices=if(action==MenuAction.MAPS) maps?.items?.map {it.id to it.name}.orEmpty() else routines?.items?.map {it.id to it.name}.orEmpty()
+   val choices=if(action==MenuAction.MAPS) maps?.items?.map {it.id to it.name}.orEmpty() else routines?.all?.map {it.first to it.second.task.name}.orEmpty()
    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
-    Text(if(action==MenuAction.MAPS) "Saved on this robot" else "Choose a saved routine",color=ToolsColors.Muted,fontSize=18.sp,modifier=Modifier.weight(1f))
+    Text(if(action==MenuAction.MAPS) "Saved on this robot" else "Choose a routine",color=ToolsColors.Muted,fontSize=18.sp,modifier=Modifier.weight(1f))
     TextButton(onClick=onRefresh,enabled=!loading && !busy){Text("Refresh",color=ToolsColors.Accent,fontSize=17.sp)}
    }
    if(action==MenuAction.MAPS && trashedMap!=null) Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
@@ -234,17 +247,23 @@ internal enum class MapPage { NEW_MAP, POINTS }
    notice?.let {Text(it,color=ToolsColors.Amber,fontSize=17.sp,modifier=Modifier.padding(vertical=8.dp))}
    if(loading) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center){CircularProgressIndicator(color=ToolsColors.Accent)}
    else if(choices.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
-    Text(if(notice!=null) "List unavailable" else if(action==MenuAction.MAPS) "No saved maps found" else "No routines saved on this robot yet",color=Color.White,fontSize=24.sp)
+    Text(if(notice!=null) "List unavailable" else if(action==MenuAction.MAPS) "No saved maps found" else "No routines on this robot or a connected phone",color=Color.White,fontSize=24.sp)
+   } else if(action==MenuAction.ROUTINES && routines!=null) LazyColumn(Modifier.weight(1f)) {
+    // Two lists: the robot's own, then each connected phone's, under its name.
+    item(key="h-saved") {RoutineSectionHeading("Saved on this robot")}
+    if(routines.items.isEmpty()) item(key="e-saved") {Text("None saved on this robot yet",color=ToolsColors.Muted,fontSize=18.sp,modifier=Modifier.padding(vertical=14.dp))}
+    items(routines.items,key={"s-"+it.id}) {r->RoutineRow(r.id,r,r.id==selected,busy || loading,onSelect,onDelete={deleting=r})}
+    routines.phones.forEach {phone->
+     item(key="h-"+phone.key) {RoutineSectionHeading(phone.label,"Until the phone disconnects")}
+     if(phone.items.isEmpty()) item(key="e-"+phone.key) {Text("No routines on this phone",color=ToolsColors.Muted,fontSize=18.sp,modifier=Modifier.padding(vertical=14.dp))}
+     items(phone.items,key={"p-"+phone.key+"-"+it.id}) {val c=RoutineChoices.choiceOf(phone.key,it.id);RoutineRow(c,it,c==selected,busy,onSelect)}
+    }
    } else LazyColumn(Modifier.weight(1f)) {
     items(choices,key={it.first}) {(id,name)->
      Row(Modifier.fillMaxWidth().heightIn(min=70.dp).clickable(enabled=!busy){onSelect(id)},verticalAlignment=Alignment.CenterVertically) {
       RadioButton(selected=id==selected,onClick={onSelect(id)},enabled=!busy,colors=RadioButtonDefaults.colors(selectedColor=ToolsColors.Accent))
       Column(Modifier.weight(1f).padding(start=12.dp)) {
        Text(name,color=Color.White,fontSize=22.sp)
-       if(action==MenuAction.ROUTINES) routines?.items?.firstOrNull {it.id==id}?.let {Text("${it.stops.size} stops · ${it.rounds} "+if(it.rounds==1) "round" else "rounds",color=ToolsColors.Muted,fontSize=16.sp)}
-      }
-      if(action==MenuAction.ROUTINES) TextButton(onClick={deleting=routines?.items?.firstOrNull {it.id==id}},enabled=!busy && !loading) {
-       Text("Delete",color=ToolsColors.Amber,fontSize=18.sp)
       }
       if(action==MenuAction.MAPS) {
        if(id==maps?.current) Text("In use",color=ToolsColors.Green,fontSize=16.sp)
@@ -289,11 +308,32 @@ internal enum class MapPage { NEW_MAP, POINTS }
  }
  deleting?.let {routine->
   AlertDialog(onDismissRequest={deleting=null},title={Text("Delete ${routine.name}?")},
-   text={Text("Remove this saved routine from the robot? A running routine cannot be deleted.")},
+   text={Text("Remove this routine from the robot? A phone that has it deletes its copy too when it next connects. A running routine cannot be deleted.")},
    confirmButton={TextButton(onClick={deleting=null;onDelete(routine.id)},enabled=!busy){Text("Delete")}},
    dismissButton={TextButton(onClick={deleting=null}){Text("Cancel")}})
  }
  if(confirm) AlertDialog(onDismissRequest={confirm=false},title={Text(if(action==MenuAction.MAPS) "Use this map?" else "Start this routine?")},
-  text={Text(if(action==MenuAction.MAPS) "The robot assumes it is on this map's charger. Dock it there before a routine." else if(routines?.items?.firstOrNull {it.id==selected}?.lampsOff==true) "This is a route test. The robot will move between the saved stops with UV off." else "The robot will move between the saved stops and run the selected UV routine. Clear the area before starting.")},
+  text={Text(if(action==MenuAction.MAPS) "The robot assumes it is on this map's charger. Dock it there before a routine." else if(routines?.pick(selected)?.task?.lampsOff==true) "This is a route test. The robot will move between the saved stops with UV off." else "The robot will move between the saved stops and run the selected UV routine. Clear the area before starting.")},
   confirmButton={TextButton(onClick={confirm=false;onConfirm()}){Text(if(action==MenuAction.MAPS) "Use map" else "Start routine")}},dismissButton={TextButton(onClick={confirm=false}){Text("Cancel")}})
+}
+
+@Composable private fun RoutineSectionHeading(title:String,note:String?=null) {
+ Row(Modifier.fillMaxWidth().padding(top=16.dp,bottom=6.dp),verticalAlignment=Alignment.Bottom) {
+  Text(title,color=ToolsColors.Accent,fontSize=18.sp,modifier=Modifier.weight(1f))
+  note?.let {Text(it,color=ToolsColors.Muted,fontSize=15.sp)}
+ }
+ HorizontalDivider(color=ToolsColors.Line)
+}
+
+/** [onDelete]: only for a routine saved on the robot; a phone's comes back from the phone, so it has none. */
+@Composable private fun RoutineRow(choice:String,task:DisinfectionTask,selected:Boolean,busy:Boolean,onSelect:(String)->Unit,onDelete:(()->Unit)?=null) {
+ Row(Modifier.fillMaxWidth().heightIn(min=70.dp).clickable(enabled=!busy){onSelect(choice)},verticalAlignment=Alignment.CenterVertically) {
+  RadioButton(selected=selected,onClick={onSelect(choice)},enabled=!busy,colors=RadioButtonDefaults.colors(selectedColor=ToolsColors.Accent))
+  Column(Modifier.weight(1f).padding(start=12.dp)) {
+   Text(task.name,color=Color.White,fontSize=22.sp)
+   Text("${task.stops.size} stops · ${task.rounds} "+if(task.rounds==1) "round" else "rounds",color=ToolsColors.Muted,fontSize=16.sp)
+  }
+  if(onDelete!=null) TextButton(onClick=onDelete,enabled=!busy) {Text("Delete",color=ToolsColors.Amber,fontSize=18.sp)}
+ }
+ HorizontalDivider(color=ToolsColors.Line)
 }

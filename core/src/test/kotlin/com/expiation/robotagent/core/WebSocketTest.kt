@@ -107,6 +107,28 @@ class WebSocketTest {
         synchronized(r.lock) { assertEquals("Lost the phone: lamps off", r.s.agent.lamp.lastOffReason) }
     }
 
+    @Test fun aPhoneOnTheStreamSeesItsOwnRoutinesAndKeepsThemWhileItWatches() = Rig().use { r ->
+        val list = """{"routines":[{"id":"a","name":"Ward A","stops":[{"point":"Bed 1","minutes":1}]}],"rev":"rev-a","name":"Pixel"}"""
+        fun post(path: String, body: String, token: String) = (java.net.URL("http://127.0.0.1:${r.port}$path").openConnection() as java.net.HttpURLConnection).run {
+            requestMethod = "POST"; doOutput = true; setRequestProperty("Authorization", "Bearer $token")
+            outputStream.use { it.write(body.toByteArray()) }; responseCode
+        }
+        assertEquals(200, post("/v1/routines/replace", list, "tok-a"))
+        assertEquals(200, post("/v1/routines/replace", list.replace("rev-a", "rev-b"), "tok-b"))
+        r.client("tok-a").use { c ->
+            val first = c.next()!!
+            assertTrue("this phone's own rev, not the newest phone's: $first", first.contains("\"rev\":\"rev-a\""))
+            assertTrue("marked mine", first.contains("\"mine\":true"))
+            // 20 s apart twice, 40 s in all since its last HTTP call: the open stream kept its list.
+            repeat(2) { synchronized(r.lock) { r.s.run(20_000) }; Thread.sleep(600) }
+            synchronized(r.lock) {
+                val keys = r.s.agent.task.phones.lists.map { it.key }
+                assertTrue("still held while it watches: $keys", PhoneRoutines.keyOf("tok-a", null) in keys)
+                assertFalse("the other phone, silent for 40 s, is gone: $keys", PhoneRoutines.keyOf("tok-b", null) in keys)
+            }
+        }
+    }
+
     @Test fun plainGetOnTheStreamIsRefusedAndHttpStillWorks() = Rig().use { r ->
         val c = java.net.URL("http://127.0.0.1:${r.port}/v1/stream").openConnection() as java.net.HttpURLConnection
         assertEquals(426, c.responseCode)
@@ -116,7 +138,7 @@ class WebSocketTest {
 
     @Test fun severalWatchersAndASilentOneIsDropped() {
         val states = AtomicInteger()
-        val hub = StreamHub(state = { states.incrementAndGet(); """{"api":1}""" }, onMessage = { _, _ -> null },
+        val hub = StreamHub(state = { _, _ -> states.incrementAndGet(); """{"api":1}""" }, onMessage = { _, _ -> null },
             pingMs = 300, silentMs = 1_500)
         val server = ServerSocket(0)
         fun pair(answer: Boolean): WsLike {
@@ -139,7 +161,7 @@ class WebSocketTest {
 
     @Test fun aStuckWatcherIsDroppedWithoutHoldingUpTheOthers() {
         val big = "{\"api\":1,\"pad\":\"" + "x".repeat(200_000) + "\"}"
-        val hub = StreamHub(state = { big }, onMessage = { _, _ -> null }, stuckMs = 500, silentMs = 60_000, pingMs = 60_000)
+        val hub = StreamHub(state = { _, _ -> big }, onMessage = { _, _ -> null }, stuckMs = 500, silentMs = 60_000, pingMs = 60_000)
         val server = ServerSocket(0)
         try {
             val goodClient = Socket("127.0.0.1", server.localPort); val goodSide = server.accept()
@@ -158,16 +180,41 @@ class WebSocketTest {
         }
     }
 
+    @Test fun eachWatcherGetsTheStateForItsOwnTokenAndAddress() {
+        val asked = java.util.concurrent.ConcurrentLinkedQueue<Pair<String?, String?>>()
+        val hub = StreamHub(state = { token, from -> asked += token to from; """{"for":"$token"}""" }, onMessage = { _, _ -> null },
+            pingMs = 300, silentMs = 5_000)
+        val server = ServerSocket(0)
+        try {
+            val clients = listOf("tok-a", "tok-b", null).map { token ->
+                val client = Socket("127.0.0.1", server.localPort)
+                val side = server.accept()
+                assertTrue(hub.adopt(side, side.getInputStream(), token))
+                WsLike(client)
+            }
+            Thread.sleep(1_000)
+            assertTrue("every watcher got state", clients.all { it.texts > 2 })
+            val seen = asked.toSet()
+            assertEquals("one fetch per token and address", setOf("tok-a", "tok-b", null), seen.map { it.first }.toSet())
+            assertTrue("with the watcher's address", seen.all { it.second == "127.0.0.1" })
+            assertTrue("each watcher read its own: ${clients.map { it.last }}", clients.map { it.last }.toSet() ==
+                setOf("""{"for":"tok-a"}""", """{"for":"tok-b"}""", """{"for":"null"}"""))
+        } finally {
+            hub.stop(); server.close()
+        }
+    }
+
     /** A raw client for [StreamHub] tests (no handshake: the hub takes sockets after it). Reads on its own thread. */
     private class WsLike(val s: Socket, @Volatile var answerPings: Boolean = true, read: Boolean = true) {
         @Volatile var texts = 0
+        @Volatile var last: String? = null
         init {
             if (read) Thread {
                 val input = java.io.BufferedInputStream(s.getInputStream())
                 try {
                     while (true) {
                         val f = WsFrame.read(input, requireMask = false, max = 1 shl 20)
-                        if (f.opcode == WsFrame.TEXT) texts++
+                        if (f.opcode == WsFrame.TEXT) { texts++; last = f.text }
                         if (f.opcode == WsFrame.PING && answerPings) synchronized(this) {
                             s.getOutputStream().write(WsFrame.encode(WsFrame.PONG, f.payload, byteArrayOf(1, 2, 3, 4)))
                         }

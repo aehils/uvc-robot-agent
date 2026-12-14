@@ -128,7 +128,7 @@ class Agent(
                 // released (2026-11-09: the robot drove on 0.5 s after release). Cancel it, whoever
                 // sent it: serial here, and the web API through [takeNavCancel].
                 if (pressed && core?.let { it.button == t.estopReleasedValue } == true) {
-                    trip.onEstopPressed()
+                    trip.onEstopPressed(now)
                     out.send(Cmd.NAV_CANCEL)
                     navCancelOwed = true
                 }
@@ -228,12 +228,17 @@ class Agent(
         if(reasons.isEmpty()) charge.request("Requested on robot",null,now)
         return reasons
     }
-    fun startLocalRoutine(id:String,points:List<TaskPoint>,pile:String?,requestId:String,now:Long):Decision {
+    /**
+     * A routine started on the robot's own screen: one saved on the robot, or with [phone] (a
+     * [PhoneRoutines] key) one on that connected phone. Either runs the same way, for the robot.
+     */
+    fun startLocalRoutine(id:String,points:List<TaskPoint>,pile:String?,requestId:String,now:Long,phone:String?=null):Decision {
         val errors=localIdleProblems(now)
         if(errors.isNotEmpty()) return Decision(false,errors,requestId)
-        val saved=task.routines.firstOrNull {it.id==id} ?: return Decision(false,listOf("This routine is no longer saved on the robot."),requestId)
+        val chosen=if(phone==null) task.routines.firstOrNull {it.id==id} ?: return Decision(false,listOf("This routine is no longer saved on the robot."),requestId)
+            else task.phones.find(id,phone) ?: return Decision(false,listOf("This routine is no longer on the phone. It may have disconnected: refresh the list."),requestId)
         task.setPoints(points,pile,true)
-        return task.start(saved,LOCAL_CONTROLLER,requestId,robotNow(now))
+        return task.start(chosen,LOCAL_CONTROLLER,requestId,robotNow(now))
     }
 
     fun tick(now: Long) {
@@ -245,6 +250,7 @@ class Agent(
         lamp.tick(now, faults(now), sensor.clearForMs(now))
         if (wasRunning && lamp.session == null) afterRun()
         task.tick(robotNow(now))
+        task.phones.dropQuiet(now)
         val c = core.takeIf { coreAt.let { at -> at != null && now - at <= t.coreStaleMs } }
         val charging = c?.let { it.charger in t.chargingValues }
         trip.tick(now, charging)
@@ -256,9 +262,13 @@ class Agent(
     // R27 (no phone for 60 s: go to charge) and R25's "wait for a phone" were removed 2026-11-10 by the
     // user: the phone adds to the robot, it doesn't run it. The robot works the same with no phone.
 
-    /** Every call on the phone link. [controller]: a phone that said who it is (R25: it's back). */
-    fun phoneSeen(now: Long, controller: String? = null) {
+    /**
+     * Every call on the phone link. [controller]: a phone that said who it is (R25: it's back).
+     * [caller]: which phone ([PhoneRoutines.keyOf]), so its routines stay on the screen.
+     */
+    fun phoneSeen(now: Long, controller: String? = null, caller: String? = null) {
         lastPhoneAt = now
+        task.phones.seen(caller, now)
         if (controller != null) task.phoneBack()
     }
 
@@ -332,13 +342,21 @@ class Agent(
         return d
     }
 
-    /** STOP: a routine ended, lamps off, and a charge trip (or its warning) called off. */
-    fun stop(reason: String, now: Long) {
+    /**
+     * STOP: a routine ended, lamps off, and a charge trip (or its warning) called off. [fromPhone]:
+     * a phone's STOP, which cancels the trip itself: the screen shows TRIP STOPPED for it (not for a
+     * routine's trip: the routine has ended).
+     */
+    fun stop(reason: String, now: Long, fromPhone: Boolean = false) {
         lastNow = now
         wire.stopped() // E4: first, so nothing queued before the STOP goes out after it
+        val routine = task.holdsRobot
         task.end(reason, robotNow(now))
         lampsOff(reason, now)
         charge.userStop(now)
+        // Phones send STOP when they see the e-stop pressed: while it's down, the stop stays the e-stop's.
+        val estopDown = core?.let { it.button != t.estopReleasedValue } == true
+        if (fromPhone && !routine && !estopDown) trip.onPhoneStop(now)
     }
 
     private fun lampsOff(reason: String, now: Long, kind: OffKind = OffKind.STOPPED) {
@@ -415,7 +433,11 @@ class Agent(
         while (log.size > 400) log.removeFirst()
     }
 
-    fun snapshot(now: Long, wallMs: Long): AgentState {
+    /**
+     * [caller]: the phone reading it ([PhoneRoutines.keyOf]), for `routines.rev` (its own list's)
+     * and `mine`. Null (the robot's screen, the stream): the newest phone's.
+     */
+    fun snapshot(now: Long, wallMs: Long, caller: String? = null): AgentState {
         val c = core
         val currentFaults = faults(now)
         return AgentState(
@@ -460,13 +482,15 @@ class Agent(
             tasksUnlocked = tasksUnlocked,
             phoneAwayCarriesOn = t.phoneAwayCarriesOn,
             routinesCount = task.routines.size,
-            routinesRev = task.routinesRev,
+            routinesRev = if (caller != null) task.phones.of(caller)?.rev else task.phones.lists.firstOrNull()?.rev,
+            phoneRoutines = task.phones.lists.map { PhoneRoutinesState(it.name, it.label, it.routines.size, it.rev, it.key == caller, now - it.seenAt) },
             deletedRoutineIds = task.deletedRoutineIds.toList(),
             taskLine = task.screenLine(),
             phoneAway = task.awaySince != null,
             tripGoal = trip.goal,
             toCharger = trip.toCharger,
             stoppedTrip = trip.stopped.takeIf { !task.holdsRobot && lamp.session == null },
+            stoppedByPhone = trip.stoppedBy == TripTracker.Cause.PHONE,
             chargeWhy = when (val trip = charge.state) {
                 is ChargeController.State.Warning -> trip.why
                 is ChargeController.State.Going -> trip.why
@@ -519,6 +543,26 @@ class Agent(
         out.send(Cmd.NAV_CANCEL)
         navCancelOwed = true
         trip.dismiss()
+    }
+
+    /**
+     * A phone's Cancel (`POST /v1/trip/cancel`): calls off the trip under way whoever started it
+     * (the robot's screen, Resume, another phone, the agent's own charge trip or its warning), or
+     * answers TRIP STOPPED. A routine's trip is the routine's: end the routine. Empty = done.
+     */
+    fun cancelTrip(now: Long): List<String> {
+        lastNow = now
+        if (task.holdsRobot) return listOf("A routine is driving the robot: end the routine instead.")
+        val navigating = trip.goal != null || trip.toCharger || trip.stopped != null
+        if (!charge.active && !navigating) return listOf("The robot has no trip to cancel.")
+        if (charge.active) charge.userStop(now, "Cancelled from a phone")
+        if (navigating) {
+            out.send(Cmd.NAV_CANCEL)
+            if (trip.toCharger) out.send(Cmd.DOCK_STOP) // docking at the charger's approach point
+            navCancelOwed = true
+        }
+        trip.dismiss()
+        return emptyList()
     }
 
     /**
@@ -614,10 +658,15 @@ data class AgentState(
     val reportJson: String? = null,
     val tasksUnlocked: Boolean = false,
     val phoneAwayCarriesOn: Boolean = false,
-    /** How many routines are saved on the robot, and the fingerprint of the phone list they came from (null: none, or changed since). */
+    /**
+     * How many routines are saved on the robot, and the fingerprint (`rev`) of the list the phone
+     * reading the state handed over (null: none here, or it has gone).
+     */
     val routinesCount: Int = 0,
     val routinesRev: String? = null,
     val deletedRoutineIds: List<String> = emptyList(),
+    /** The connected phones' routines ([PhoneRoutines]), newest first: not saved on the robot. */
+    val phoneRoutines: List<PhoneRoutinesState> = emptyList(),
     /** For the robot's screen: [TaskEngine.screenLine], and R24's "phone away". */
     val taskLine: String? = null,
     val phoneAway: Boolean = false,
@@ -625,8 +674,9 @@ data class AgentState(
     val tripGoal: String? = null,
     /** On the way to the charger, or docking ([TripTracker.toCharger]). */
     val toCharger: Boolean = false,
-    /** The goal of a trip the e-stop ended, until it's cancelled on the screen. */
+    /** The goal of a trip the e-stop (or a phone's STOP, [stoppedByPhone]) ended, until it's cancelled on the screen. */
     val stoppedTrip: String? = null,
+    val stoppedByPhone: Boolean = false,
     val chargeWhy: String? = null,
     val voiceVolumeFloor: Int? = null,
 ) {
@@ -680,8 +730,17 @@ data class AgentState(
         "task" to taskJson?.let { Json.Raw(it) },
         "lastReport" to reportJson?.let { Json.Raw(it) },
         "routines" to Json.Raw(Json.obj("unlocked" to tasksUnlocked, "phoneAwayCarriesOn" to phoneAwayCarriesOn,
-            "count" to routinesCount, "rev" to routinesRev, "deletedIds" to deletedRoutineIds)),
+            "count" to routinesCount, "rev" to routinesRev, "deletedIds" to deletedRoutineIds,
+            // Added 2026-11-10: two lists. `saved` is `count` again, by name; `phones` the connected phones' (GET /v1/routines has them whole).
+            "saved" to routinesCount,
+            "phones" to Json.Raw(phoneRoutines.joinToString(",", "[", "]") { it.toJson() }))),
         // Added 2026-11-10: the trip under way, from nav_result, whoever sent it.
-        "trip" to Json.Raw(Json.obj("goal" to tripGoal, "toCharger" to toCharger, "stoppedByEstop" to stoppedTrip)),
+        "trip" to Json.Raw(Json.obj("goal" to tripGoal, "toCharger" to toCharger, "stoppedByEstop" to stoppedTrip.takeIf { !stoppedByPhone },
+            "stoppedByPhone" to stoppedTrip.takeIf { stoppedByPhone })),
     )
+}
+
+/** One connected phone's routine list in the state: [mine] for the phone reading it; [agoMs] since its last call. */
+data class PhoneRoutinesState(val name: String?, val label: String, val count: Int, val rev: String?, val mine: Boolean, val agoMs: Long) {
+    fun toJson(): String = Json.obj("name" to name, "label" to label, "count" to count, "rev" to rev, "mine" to mine, "agoMs" to agoMs)
 }

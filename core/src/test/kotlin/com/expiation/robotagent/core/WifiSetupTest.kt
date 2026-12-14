@@ -163,21 +163,4 @@ class WifiSetupTest {
         assertEquals("WardNet", s.agent.rosSsid)
         assertEquals("192.168.0.115", s.agent.rosIp)
     }
-
-    @Test fun pinGate() {
-        var now = 0L
-        var hash: String? = null
-        val g = PinGate(Tuning(), { hash }, { now })
-        assertEquals("no PIN set: setup stays shut", PinGate.Result.NotSet, g.check("0000"))
-        // Same as `printf 'robotagent-pin:4821' | shasum -a 256` (tools/agent.sh pin).
-        assertEquals("20745f34f9ed24a9c182b3ec7cdf78a016cecf110af467da40bd005403d68dbd", PinGate.hash("4821"))
-        hash = PinGate.hash("4821")
-        assertEquals(PinGate.Result.Ok, g.check("4821"))
-        repeat(4) { assertEquals(PinGate.Result.Wrong(4 - it), g.check("1111")) }
-        assertTrue(g.check("1111") is PinGate.Result.LockedOut)
-        assertTrue("even the right PIN waits out the lockout", g.check("4821") is PinGate.Result.LockedOut)
-        now += Tuning().pinLockoutMs
-        assertEquals(PinGate.Result.Ok, g.check("4821"))
-        assertTrue(PinGate.validPin("4821")); assertFalse(PinGate.validPin("12")); assertFalse(PinGate.validPin("12a4"))
-    }
 }

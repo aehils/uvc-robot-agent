@@ -97,13 +97,11 @@ data class Tuning(
     val wifiNavTimeoutMs: Long = 45_000L,
     /** For `ip:<ssid>:<address>` after the navigation computer joined. GUESS */
     val wifiCheckTimeoutMs: Long = 15_000L,
-    val pinTries: Int = 5,
     /**
      * E10: the head unit's signal at or under this is `wifi.weak`. On 2026-11-09 it read -76 to
      * -78 dBm on 5 GHz and dropped off twice. GUESS
      */
     val wifiWeakRssi: Int = -70,
-    val pinLockoutMs: Long = 5 * 60_000L,
 
     // Phase 2: routines run on the robot (R20–R28). Times marked CODE are the phone's (DriveController).
     /**
@@ -113,6 +111,12 @@ data class Tuning(
      * the lease either way.
      */
     val phoneAwayCarriesOn: Boolean = true,
+    /**
+     * A connected phone's routines stay on the robot's screen this long after its last call
+     * ([PhoneRoutines]). The phone reads the state 5 times a second, so 30 s is a phone gone, not
+     * a slow link: out of Wi-Fi, the app closed, or switched off. GUESS
+     */
+    val phoneRoutinesKeepMs: Long = 30_000L,
     /** A stop not reached is tried again for this long, then left out. The phone's TASK_RETRY_MS. CODE */
     val taskRetryMs: Long = 30_000L,
     /** Between tries. The phone's TASK_RETRY_GAP_MS. CODE */

@@ -17,7 +17,6 @@ import com.expiation.robotagent.core.Agent
 import com.expiation.robotagent.core.AgentState
 import com.expiation.robotagent.core.Api
 import com.expiation.robotagent.core.Cmd
-import com.expiation.robotagent.core.FilePinStore
 import com.expiation.robotagent.core.FileSettingsStore
 import com.expiation.robotagent.core.FileTaskStore
 import com.expiation.robotagent.core.FileTokenStore
@@ -26,7 +25,6 @@ import com.expiation.robotagent.core.LogLine
 import com.expiation.robotagent.core.MiniHttp
 import com.expiation.robotagent.core.Out
 import com.expiation.robotagent.core.Pairing
-import com.expiation.robotagent.core.PinGate
 import com.expiation.robotagent.core.Reply
 import com.expiation.robotagent.core.Say
 import com.expiation.robotagent.core.Source
@@ -64,9 +62,6 @@ object AgentHub {
     /** Resume on the TRIP STOPPED page. Blocks: call off the main thread. */
     fun resumeStoppedTrip(): List<String> = service?.call { it.resumeStoppedTrip(SystemClock.elapsedRealtime()) } ?: listOf("The robot is not responding.")
 
-    /** The setup PIN (R15). [PinGate.Result.NotSet] when the agent isn't running. */
-    fun checkPin(pin: String): PinGate.Result = service?.pin?.check(pin) ?: PinGate.Result.NotSet
-
     /** Null when setup started (the screen now joins the head unit), else why not. Call off the main thread. */
     fun wifiBegin(ssid: String, password: String): String? {
         val s = service ?: return "The robot isn't running. Restart it and try again."
@@ -103,7 +98,6 @@ class AgentService : Service() {
     private lateinit var link: SerialLink
     private var http: MiniHttp? = null
     internal lateinit var pairing: Pairing
-    internal lateinit var pin: PinGate
     private var nsd: NsdManager? = null
     private var nsdListener: NsdManager.RegistrationListener? = null
     internal var voice: Voice? = null
@@ -132,7 +126,6 @@ class AgentService : Service() {
         agent = Agent(Tuning(), wire = wire, lampsUnlocked = true,
             chargeUnlocked = ChargeUnlock.isUnlocked(this), settingsStore = FileSettingsStore(File(filesDir, "settings")),
             tasksUnlocked = TasksUnlock.isUnlocked(this), taskStore = FileTaskStore(File(filesDir, "tasks")))
-        pin = PinGate(agent.t, FilePinStore(File(filesDir, "setup_pin"))) { SystemClock.elapsedRealtime() }
         link = SerialLink(
             path = PORT,
             captureDir = File(getExternalFilesDir(null), "capture"),

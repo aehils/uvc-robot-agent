@@ -6,7 +6,7 @@ Our app for the Reeman UVC robot's head unit. It owns the serial line to the rob
 
 | Part | Where | Notes |
 |---|---|---|
-| Safety logic | `core/` (plain Kotlin) | Frames, command allowlist, sensor, motion, lamp controller, faults, phone API (HTTP, `WS /v1/stream`, pairing, settings), idle auto-charge (`Charge.kt`), Wi-Fi setup and a dormant PIN utility (`WifiSetup.kt`), routines run on the robot (`Tasks.kt`, `TaskEngine.kt`, Phase 2). Tested on the laptop |
+| Safety logic | `core/` (plain Kotlin) | Frames, command allowlist, sensor, motion, lamp controller, faults, phone API (HTTP, `WS /v1/stream`, pairing, settings), idle auto-charge (`Charge.kt`), Wi-Fi setup (`WifiSetup.kt`), routines run on the robot (`Tasks.kt`, `TaskEngine.kt`, Phase 2). Tested on the laptop |
 | Robot facts and numbers | `core/.../Tuning.kt` | Every value tomorrow's tests may change, each marked TESTED, CODE, GUESS or UNKNOWN |
 | Android app | `app/` | Serial port (Reeman's native library), foreground service, `:guardian` process, screen, voice, HTTP on port 8765, Wi-Fi setup screen (`WifiScreen.kt`, `WifiHead.kt`) |
 | Laptop driver | `tools/agent.sh` | Install, start, watch, stream, pair, lamp tests, kill test, restore. `tools/ws_watch.py` watches the stream |
@@ -18,7 +18,7 @@ Our app for the Reeman UVC robot's head unit. It owns the serial line to the rob
 - Only commands on the allowlist in `Commands.kt` can be sent. `208 2 3 4` can't be added: a check refuses it at start-up and at send time.
 - OFF on every start, OFF repeated three times, OFF also over the navigation computer's web API, OFF from the crash handler and from the guardian process.
 - **Going to charge is on by default** (decided 2026-11-10: everything works once installed; the phone pairs). `agent charge-lock` (`files/charge_locked`, kept across reboots) turns it off, for engineering only. A robot with no run, still for 2 min and at or under the phone's low-battery level (never under 20%) warns for 10 s, sends OFF, then drives to its pile (`nav_point[<pile>]`, or `dock:start` when it is already where it last charged). Motion or STOP during the warning calls it off; STOP also snoozes it for 10 min. Lamps are refused during a trip. The robot menu's Go to charger uses the same trip.
-- **Wi-Fi setup** opens directly from Robot settings → Connections → Manage Wi-Fi. No local setup PIN is required. The head unit joins first; only if it did does the navigation computer get `wifi[ssid …;pwd …]`. Then both networks are compared. The password never goes into the log, the state or the phone link. The legacy `agent pin` utility remains available but does not gate this screen. See [deferred decisions](docs/DEFERRED_DECISIONS.md) before revisiting access controls.
+- **Wi-Fi setup** opens directly from Robot settings → Connections → Manage Wi-Fi. No local setup PIN is required. The head unit joins first; only if it did does the navigation computer get `wifi[ssid …;pwd …]`. Then both networks are compared. The password never goes into the log, the state or the phone link. There is no setup PIN (decision D02, closed: see [deferred decisions](docs/DEFERRED_DECISIONS.md)).
 - **Routines are on by default** (same decision). `agent tasks-lock` (`files/tasks_locked`, kept across reboots) turns them off, for engineering only; it also covers Resume on the robot's TRIP STOPPED page. Each mover keeps its own switch: locking routines doesn't lock the charge trip, or the reverse. Trips are `nav_point[<point>]` over serial; `goal:nav` isn't on the allowlist. **The clock never starts a routine** (R23).
 - **A lost phone doesn't end a routine** (`Tuning.phoneAwayCarriesOn`, R28): it finishes (R24) and the report says how long the phone was away (R26). **No phone is never a reason to act** (2026-11-10: R25's wait and R27's go-to-charge removed): the robot works the same with or without one.
 - **Movement can hold UV off for 10 minutes at most** (`Tuning.uvBlockedLimitMs`, 2026-11-10): then the run ends ("Movement kept the UV off for 10 minutes"); in a routine that stop is SKIPPED and the routine goes on, ending as "… ended incomplete" with the skipped points listed.
@@ -35,7 +35,7 @@ Our app for the Reeman UVC robot's head unit. It owns the serial line to the rob
 
 ## Phone API
 
-HTTP on port 8765 and `WS /v1/stream` (the same state about 5 times a second). The contract and the full call list are in the private `NEXT_BUILDS.md`, "The agent's API today"; calls are only ever added to.
+HTTP on port 8765 and `WS /v1/stream` (the same state about 5 times a second, as the watcher's own `GET /v1/state` would give it: send the pairing token with the upgrade). The contract and the full call list are in the private `NEXT_BUILDS.md`, "The agent's API today"; calls are only ever added to.
 
 `GET /v1/state` (`AgentState.toJson()` in `Agent.kt`): `lamp{state, leftMs, countdownMs, confirmed, lastOffReason, unlocked}`, `sensor{mode, person, mask, lastSeenAgoMs, healthy}`, `robot{estop, moving, battery, charging}`, `ros{serial, hostname}`, `controller`, `faults[]`, `charge{…}`, `wifi{…}`, `voice{volume, floor}`, `task`, `lastReport`, `routines{…}`.
 
@@ -56,12 +56,12 @@ export JAVA_HOME=~/Library/Java/JavaVirtualMachines/jbr-21.0.11/Contents/Home
 ./gradlew :core:test :app:assembleDebug
 ```
 
-Replay a raw capture through the agent's logic: `./gradlew -q :core:replay -Pcap=/path/cap.bin`.
+Replay a raw capture through the agent's logic: `./gradlew -q :core:replay -Pcap=/path/cap.bin.gz` (or an older raw `.bin`). The agent records compressed, a new file each hour, at most 64 MB and 7 days in all, and nothing while the head unit has under 512 MB free (`core/.../Capture.kt`).
 Dry-run `tools/agent.sh` with no robot: `./gradlew -q :core:fakeAgent`, then `AGENT_NO_ADB=1 tools/agent.sh watch` (or `stream`). Auto-charge: `AGENT_BATTERY=18 AGENT_CHARGE_UNLOCKED=1 ./gradlew -q :core:fakeAgent` (the simulated robot never moves, so the trip ends "didn't move"). The fake requires tokens, as the robot does: it prints the pairing code the robot would show, for `AGENT_NO_ADB=1 tools/agent.sh pair`; `AGENT_REQUIRE_PAIRING=0` turns that off. Routines: `AGENT_NAV=1 AGENT_SPEED=10 ./gradlew -q :core:fakeAgent` drives a simulated robot round Bed 1–3 and its pile (add `AGENT_PHONE_AWAY=1` for R28's switch), then `AGENT_NO_ADB=1 tools/agent.sh task` or `reports`.
 
 ## Not done yet
 
-Robot checks of idle auto-charge and Wi-Fi setup (runbook AC1–AC5: docking without Reeman's Confirm dialog, the agent's own trip), routines run by the robot (AD3–AD6), the sensor rows that set the R9 times (2 and 3), being the home app (autostart, stage 2), and Phase 3 (R30–R33). The phone polls `GET /v1/state` rather than using the stream, and doesn't read `trip` yet.
+Robot checks of idle auto-charge and Wi-Fi setup (runbook AC1–AC5: docking without Reeman's Confirm dialog, the agent's own trip), routines run by the robot (AD3–AD6), the sensor rows that set the R9 times (2 and 3), being the home app (autostart, stage 2), and Phase 3 (R30–R33). The phone reads its state from the stream, polling `GET /v1/state` only while the stream is down and shows `trip` (a trip it didn't send) on Right Now.
 
 ## Robot menu shortcuts
 
