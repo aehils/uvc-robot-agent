@@ -41,7 +41,7 @@ class StaleReadingsTest {
     }
 
     private fun routineSim(): Sim {
-        val s = Sim(t, unlocked = true, chargeUnlocked = true, nav = SimNav(), tasksUnlocked = true).started()
+        val s = Sim(t, chargeUnlocked = true, nav = SimNav(), tasksUnlocked = true).started()
         s.agent.task.setPoints(SimNav.TASK_POINTS, "charging_pile", pileGiven = true)
         s.setCore(charger = 0) // off the pile, so a trip sets off at once
         s.run(1_000)

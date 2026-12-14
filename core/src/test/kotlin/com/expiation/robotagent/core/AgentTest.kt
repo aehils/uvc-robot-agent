@@ -4,10 +4,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AgentTest {
-    @Test fun quietDockedRobotHasNoFaultsButTheLock() {
-        val s = Sim(unlocked = false).started()
+    @Test fun quietDockedRobotHasNoFaults() {
+        val s = Sim().started()
         s.run(5_000)
-        assertEquals(listOf(Fault.LOCKED), s.agent.faults(s.now))
+        assertEquals(emptyList<Fault>(), s.agent.faults(s.now))
         val st = s.agent.snapshot(s.now, 0)
         assertEquals(100, st.battery)
         assertEquals(true, st.charging)

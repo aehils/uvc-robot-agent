@@ -116,7 +116,7 @@ internal fun RobotSettings(data:ToolsData,actions:ToolsActions,onDone:()->Unit,o
 
 @Composable private fun OperatorStatus(data:ToolsData) {
  val st=data.state
- val faults=st?.faults.orEmpty().filter {it !in setOf("LOCKED","PERSON","ESTOP")}
+ val faults=st?.faults.orEmpty().filter {it !in setOf("PERSON","ESTOP")}
  ToolScroll {
   Text(when {st==null->"Connecting to robot…";st.serialOk!=true->"Robot unavailable";faults.isNotEmpty()->"Something needs attention";else->"Robot connected"},
    color=if(faults.isNotEmpty()) ToolsColors.Amber else Color.White,fontSize=34.sp,fontWeight=FontWeight.Medium)
@@ -177,7 +177,7 @@ internal fun faultText(name:String)=Fault.entries.firstOrNull {it.name==name}?.t
 @Composable private fun OverviewPanel(data:ToolsData) {
  val st=data.state
  ToolScroll {
-  val faults=st?.faults.orEmpty().filter {it !in setOf("LOCKED","PERSON","ESTOP")}
+  val faults=st?.faults.orEmpty().filter {it !in setOf("PERSON","ESTOP")}
   if(st==null || faults.isNotEmpty()) ToolCard(Modifier.fillMaxWidth()) {
    Text(if(st==null) "Waiting for robot data" else "Needs attention",color=ToolsColors.Amber,fontSize=20.sp,fontWeight=FontWeight.SemiBold)
    if(faults.isNotEmpty()) Text(faults.joinToString("\n",transform=::faultText),color=Color.White,fontSize=18.sp,modifier=Modifier.padding(top=8.dp))

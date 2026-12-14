@@ -16,7 +16,7 @@ object Replay {
 
     fun run(bytes: ByteArray, t: Tuning = Tuning()): String {
         val out = StringBuilder()
-        val agent = Agent(t, Wire { }, lampsUnlocked = true)
+        val agent = Agent(t, Wire { })
         val texts = agent.decoder.feed(bytes)
         out.appendLine("${bytes.size} bytes, ${agent.decoder.good} frames, bad checksum ${agent.decoder.badChecksum}, junk bytes ${agent.decoder.junkBytes}")
         var now: Long? = null
@@ -41,7 +41,7 @@ object Replay {
             val n = now ?: continue
             while (nextTick <= n) {
                 agent.tick(nextTick)
-                val f = agent.faults(nextTick).map { it.name }.toSet() - Fault.LOCKED.name
+                val f = agent.faults(nextTick).map { it.name }.toSet()
                 if (f != lastFaults) { out.appendLine("${stamp(nextTick)} faults: ${f.sorted().ifEmpty { listOf("none") }.joinToString(" ")}"); lastFaults = f }
                 val p = agent.personNow(nextTick)
                 if (p != lastPerson) { out.appendLine("${stamp(nextTick)} person ${if (p) "YES" else "no"} (mask %02X)".format(agent.sensor.mask)); lastPerson = p }

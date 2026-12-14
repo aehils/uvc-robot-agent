@@ -105,7 +105,7 @@ class AuditFixesTest {
     }
 
     @Test fun movementCanHoldARunOffForTenMinutesAtMost() {
-        val s = Sim(unlocked = true).started()
+        val s = Sim().started()
         assertTrue(s.lamp(ms = 60_000, countdown = 5_000).accepted)
         s.boardAnswersSensor(); s.run(5_500)
         assertTrue(s.agent.lamp.state is LampState.On)

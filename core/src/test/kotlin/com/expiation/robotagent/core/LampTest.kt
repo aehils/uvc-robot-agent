@@ -13,17 +13,6 @@ class LampTest {
         assertEquals(0, s.count(Cmd.LAMP_ON))
     }
 
-    @Test fun lockedRobotRefusesAndSendsNothing() {
-        val s = Sim(unlocked = false).started()
-        s.clearSent()
-        val d = s.lamp()
-        assertFalse(d.accepted)
-        assertTrue(d.reasons.contains(Fault.LOCKED.text))
-        s.run(30_000)
-        assertEquals(0, s.count(Cmd.LAMP_ON))
-        assertEquals(0, s.count(Cmd.IO_HUMAN_SENSOR))
-    }
-
     @Test fun theGuardianTreatsACountdownAsMaybeLit() {
         val s = Sim().started()
         s.run(5_000)

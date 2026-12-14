@@ -44,7 +44,7 @@ class GuardianService : Service() {
             SystemClock.sleep(500)
             val beat = Heartbeat.read(this)
             val now = SystemClock.elapsedRealtime()
-            val stale = beat == null || !beat.alive || now - beat.at > STALE_MS
+            val stale = beat == null || beat.stale(now, STALE_MS)
             if (!stale) continue
             if ((beat?.maybeLit != false) && now - lastOffAt > 10_000) {
                 Log.w(TAG, "main process quiet: sending OFF")

@@ -17,7 +17,7 @@ data class Reply(val code: Int, val json: String)
 /**
  * The phone link (section 6): HTTP calls, plus `WS /v1/stream` in [MiniHttp]. Stopping
  * never needs anything. Tokens (from `POST /v1/pair`) are checked only while
- * [Pairing.required]; until the phone supports them, ON is guarded by the lamp lock alone.
+ * [Pairing.required] (on unless `files/pairing_off`).
  *
  * [onAgent] runs a block on the agent thread and returns its result.
  * [now] is monotonic ms, [wall] is ms since 1970 for the phone.
@@ -33,11 +33,9 @@ class Api(
     fun handle(method: String, path: String, body: String, token: String? = null, from: String? = null): Reply {
         val call = "$method ${path.substringBefore('?')}"
         if (call in NEEDS_TOKEN && !pairing.allows(token)) return Reply(401, Json.obj("ok" to false, "reasons" to listOf(PAIR_FIRST)))
-        // R27: any call means someone is there. One that names its phone also ends R25's wait.
-        val who = Json.field(body, "controller")?.takeIf { it.isNotBlank() && call in NEEDS_TOKEN }
         // Which phone this is, so its routines stay while it's here ([PhoneRoutines]).
         val caller = PhoneRoutines.keyOf(token, from)
-        onAgent { a -> a.phoneSeen(now(), who, caller); OK }
+        onAgent { a -> a.phoneSeen(now(), caller); OK }
         return route(call, body, from, caller)
     }
 
@@ -51,7 +49,7 @@ class Api(
 
     private fun route(call: String, body: String, from: String?, caller: String?): Reply = when (call) {
         "GET /v1/info" -> onAgent { a ->
-            Reply(200, Json.obj("api" to 1, "agent" to version, "host" to a.rosHostname, "lampsUnlocked" to a.lampsUnlocked,
+            Reply(200, Json.obj("api" to 1, "agent" to version, "host" to a.rosHostname, "lampsUnlocked" to true,
                 "pairingRequired" to pairing.required()))
         }
         "GET /v1/state" -> onAgent { a -> Reply(200, a.snapshot(now(), wall(), caller).toJson()) }
@@ -242,7 +240,8 @@ class MiniHttp(private val port: Int, private val api: Api) {
         server = s
         Thread({
             while (!s.isClosed) {
-                val c = try { s.accept() } catch (e: Exception) { break }
+                // Only [stop] ends the phone link: anything else accept() throws is waited out.
+                val c = try { s.accept() } catch (e: Exception) { if (s.isClosed) break; Thread.sleep(100); continue }
                 clients += c
                 try {
                     pool.execute { serve(c) }
@@ -308,9 +307,6 @@ class MiniHttp(private val port: Int, private val api: Api) {
         const val MAX_BODY = 65_536
 
         fun isLocal(a: InetAddress) = a.isLoopbackAddress || a.isSiteLocalAddress || a.isLinkLocalAddress
-
-        /** Returns method, path, body; null if malformed or too big. */
-        fun read(input: InputStream): Triple<String, String, String>? = readRequest(input)?.let { Triple(it.method, it.path, it.body) }
 
         /** Null if malformed or too big. Reads exactly the request, nothing after it. */
         fun readRequest(input: InputStream): Request? {

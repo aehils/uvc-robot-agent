@@ -22,7 +22,9 @@ class ApiTest {
         val http = MiniHttp(0, api)
         val port = http.start()
         try {
-            assertEquals(200, call(port, "GET", "/v1/info").first)
+            val info = call(port, "GET", "/v1/info")
+            assertEquals(200, info.first)
+            assertTrue("no lamp lock any more, still in the contract", info.second.contains("\"lampsUnlocked\":true"))
             assertTrue(call(port, "GET", "/v1/state").second.contains("\"state\":\"off\""))
             assertEquals(400, call(port, "POST", "/v1/lamp/on", "{}").first)
             val on = call(port, "POST", "/v1/lamp/on", """{"forMs":60000,"requestId":"a1","controller":"p1"}""")
