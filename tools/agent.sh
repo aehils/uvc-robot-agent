@@ -1,7 +1,7 @@
 #!/bin/bash
 # Laptop driver for the Robot Agent on the head unit. Same conventions as phase0_tools/p0.sh.
 #
-#   agent install            build-free: install the debug APK already built
+#   agent install            build-free: install the APK already built (release if built, else debug; AGENT_APK= to choose)
 #   agent start              stop Reeman's apps and any p0 capture, start the agent, forward port 8765
 #   agent check              who holds ttyS5, agent processes, its state in one line
 #   agent watch              that line every second (Ctrl-C to stop)
@@ -35,7 +35,8 @@ SERIAL=${P0_SERIAL:-8be95682f39bdcf8}
 PKG=com.expiation.robotagent
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$HERE/.."
-APK="$REPO/app/build/outputs/apk/debug/app-debug.apk"
+RELEASE_APK="$REPO/app/build/outputs/apk/release/app-release.apk"
+APK="${AGENT_APK:-$([ -f "$RELEASE_APK" ] && echo "$RELEASE_APK" || echo "$REPO/app/build/outputs/apk/debug/app-debug.apk")}"
 RUN="${AGENT_RUN:-$HOME/Documents/laboratory/employment/expiation intl/reemanSDK/build_mobile/beta/phase0_runs/$(date +%F)}"
 mkdir -p "$RUN"
 LOG="$RUN/agent_log.txt"
@@ -95,8 +96,12 @@ cmd=${1:-}; shift || true
 case "$cmd" in install|start|check|home-on|home-off|boot-check|watch|state|sensor|charge-unlock|charge-lock|settings|wifi-perms|uv|lease-drop|kill|stop|pull|restore|remove|preview|pair|pairing|stream|tasks-unlock|tasks-lock|routines|reports|task|task-pause|task-end|route-test) need_dev ;; esac
 case "$cmd" in
   install)
-    [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleDebug"
-    adb -s "$SERIAL" install -r "$APK" | tee -a "$LOG"
+    [ -f "$APK" ] || die "no APK: run ./gradlew :app:assembleRelease (signed: docs/RELEASE_SIGNING.md)"
+    case "$APK" in *unsigned*) die "$APK is unsigned: set up the release key (docs/RELEASE_SIGNING.md)";; esac
+    log "installing $(basename "$APK") sha256 $(shasum -a 256 "$APK" | cut -c1-16)"
+    out=$(adb -s "$SERIAL" install -r "$APK" 2>&1); echo "$out" | tee -a "$LOG"
+    case "$out" in *UPDATE_INCOMPATIBLE*|*signatures\ do\ not\ match*)
+      die "the robot's agent is signed with another key (the old Mac debug key?). Switching keys means 'agent remove' first, which wipes pairings, routines and settings on the robot: see docs/RELEASE_SIGNING.md";; esac
     ;;
   start)
     A "ps -A -o ARGS | grep -q '^cat /dev/ttyS5'" && die "a p0 capture is reading ttyS5: run 'p0 rec stop' first"
