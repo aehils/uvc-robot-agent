@@ -21,8 +21,8 @@ android {
         applicationId 'com.expiation.robotagent'
         minSdk 30          // the head unit is Android 11
         targetSdk 30
-        versionCode 1
-        versionName '0.1-phase1'
+        versionCode 2
+        versionName '0.2'
         ndk {
             // Reeman's serial library ships both; their own app runs 32-bit here.
             abiFilters 'armeabi-v7a', 'arm64-v8a'
