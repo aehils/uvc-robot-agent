@@ -111,12 +111,45 @@ class TripControlsTest {
         assertEquals(200, a.handle("POST", "/v1/trip/cancel", "").code)
     }
 
-    @Test fun phoneStopAlsoAnswersTripStopped() {
+    @Test fun aPhoneStopMidTripShowsTripStoppedForResumeOrCancel() {
+        val s = Sim(tasksUnlocked = true).started()
+        s.feed("nav_result{1 0 Point 1 6.3 0.0}")
+        s.run(300)
+        assertEquals(200, api(s).handle("POST", "/v1/stop", """{"reason":"test"}""").code)
+        s.feed("nav_result{4 0 Point 1 0 1.0}") // the phone's cancel_goal lands
+        s.run(200)
+        val sign = Signage.of(s.agent.snapshot(s.now, 0))
+        assertEquals(Page.TRIP_STOPPED, sign.page)
+        assertEquals(listOf("Going to Point 1", "Stopped from a phone"), sign.lines)
+        val json = s.agent.snapshot(s.now, 0).toJson()
+        assertTrue(json, json.contains("\"stoppedByPhone\":\"Point 1\""))
+        assertTrue("phones offer to resume an e-stop's stop by themselves, never a STOP's", json.contains("\"stoppedByEstop\":null"))
+        s.run(5_000) // STOP's lamp OFF is confirmed first
+        s.clearSent()
+        assertEquals(emptyList<String>(), s.agent.resumeStoppedTrip(s.now))
+        assertEquals(listOf(NavToPoint("Point 1")), s.cmds().filterIsInstance<NavToPoint>())
+    }
+
+    @Test fun aPhoneStopAfterTheEstopTurnsItIntoAStopNoPhoneWillResume() {
         val s = Sim().started()
         stoppedOnTheWayTo(s, "Point 1")
-        assertEquals(200, api(s).handle("POST", "/v1/stop", """{"reason":"test"}""").code)
+        assertTrue(s.agent.snapshot(s.now, 0).toJson().contains("\"stoppedByEstop\":\"Point 1\""))
+        api(s).handle("POST", "/v1/stop", "{}")
         s.run(200)
-        assertEquals(Page.READY, page(s))
+        val json = s.agent.snapshot(s.now, 0).toJson()
+        assertTrue(json, json.contains("\"stoppedByEstop\":null"))
+        assertTrue(json.contains("\"stoppedByPhone\":\"Point 1\""))
+        assertEquals(Page.TRIP_STOPPED, page(s))
+    }
+
+    @Test fun lampOffFromAPhoneIsNotAStopOfTheTrip() {
+        val s = Sim().started()
+        s.feed("nav_result{1 0 Point 1 6.3 0.0}")
+        s.run(300)
+        api(s).handle("POST", "/v1/lamp/off", "{}")
+        s.run(200)
+        assertNull(s.agent.snapshot(s.now, 0).stoppedTrip)
+        assertEquals("Point 1", s.agent.snapshot(s.now, 0).tripGoal)
     }
 
     @Test fun aRoutinesTripIsTheRoutinesToEnd() {

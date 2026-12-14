@@ -342,14 +342,19 @@ class Agent(
         return d
     }
 
-    /** STOP: a routine ended, lamps off, and a charge trip (or its warning) called off. */
-    fun stop(reason: String, now: Long) {
+    /**
+     * STOP: a routine ended, lamps off, and a charge trip (or its warning) called off. [fromPhone]:
+     * a phone's STOP, which cancels the trip itself: the screen shows TRIP STOPPED for it (not for a
+     * routine's trip: the routine has ended).
+     */
+    fun stop(reason: String, now: Long, fromPhone: Boolean = false) {
         lastNow = now
         wire.stopped() // E4: first, so nothing queued before the STOP goes out after it
+        val routine = task.holdsRobot
         task.end(reason, robotNow(now))
         lampsOff(reason, now)
         charge.userStop(now)
-        trip.dismiss() // STOP after the e-stop means "don't go on": TRIP STOPPED is answered
+        if (fromPhone && !routine) trip.onPhoneStop()
     }
 
     private fun lampsOff(reason: String, now: Long, kind: OffKind = OffKind.STOPPED) {
@@ -483,6 +488,7 @@ class Agent(
             tripGoal = trip.goal,
             toCharger = trip.toCharger,
             stoppedTrip = trip.stopped.takeIf { !task.holdsRobot && lamp.session == null },
+            stoppedByPhone = trip.stoppedBy == TripTracker.Cause.PHONE,
             chargeWhy = when (val trip = charge.state) {
                 is ChargeController.State.Warning -> trip.why
                 is ChargeController.State.Going -> trip.why
@@ -666,8 +672,9 @@ data class AgentState(
     val tripGoal: String? = null,
     /** On the way to the charger, or docking ([TripTracker.toCharger]). */
     val toCharger: Boolean = false,
-    /** The goal of a trip the e-stop ended, until it's cancelled on the screen. */
+    /** The goal of a trip the e-stop (or a phone's STOP, [stoppedByPhone]) ended, until it's cancelled on the screen. */
     val stoppedTrip: String? = null,
+    val stoppedByPhone: Boolean = false,
     val chargeWhy: String? = null,
     val voiceVolumeFloor: Int? = null,
 ) {
@@ -726,7 +733,8 @@ data class AgentState(
             "saved" to routinesCount,
             "phones" to Json.Raw(phoneRoutines.joinToString(",", "[", "]") { it.toJson() }))),
         // Added 2026-11-10: the trip under way, from nav_result, whoever sent it.
-        "trip" to Json.Raw(Json.obj("goal" to tripGoal, "toCharger" to toCharger, "stoppedByEstop" to stoppedTrip)),
+        "trip" to Json.Raw(Json.obj("goal" to tripGoal, "toCharger" to toCharger, "stoppedByEstop" to stoppedTrip.takeIf { !stoppedByPhone },
+            "stoppedByPhone" to stoppedTrip.takeIf { stoppedByPhone })),
     )
 }
 

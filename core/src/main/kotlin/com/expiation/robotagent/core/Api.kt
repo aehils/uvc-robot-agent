@@ -56,7 +56,7 @@ class Api(
         }
         "GET /v1/state" -> onAgent { a -> Reply(200, a.snapshot(now(), wall(), caller).toJson()) }
         "POST /v1/stop", "POST /v1/lamp/off" -> onAgent { a ->
-            a.stop("Stopped from a phone: " + (Json.field(body, "reason") ?: "no reason given").take(80), now())
+            a.stop("Stopped from a phone: " + (Json.field(body, "reason") ?: "no reason given").take(80), now(), fromPhone = call == "POST /v1/stop")
             Reply(200, Json.obj("ok" to true))
         }
         "POST /v1/lamp/on" -> {

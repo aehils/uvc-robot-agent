@@ -59,9 +59,13 @@ object Signage {
             // Phase 2, between stops: the routine's status is the page. "ROBOT STATUS" only tells the
             // screen which layout to use; the status itself is the headline (Signs.kt WelcomeBody).
             s.taskLine != null -> Sign(Page.READY, Level.CALM, null, "ROBOT STATUS", lines = listOf(s.taskLine))
-            // The e-stop ended a trip: say where it was going, until it's cancelled on the screen.
+            // The e-stop (or a phone's STOP) ended a trip: say where it was going, until it's resumed or cancelled.
             s.stoppedTrip != null -> Sign(Page.TRIP_STOPPED, Level.INFO, null, "TRIP STOPPED",
-                lines = listOf("Going to ${TripTracker.spoken(s.stoppedTrip)}", if (s.estop == true) "E-stop pressed" else "Stopped by the e-stop"))
+                lines = listOf("Going to ${TripTracker.spoken(s.stoppedTrip)}", when {
+                    s.estop == true -> "E-stop pressed"
+                    s.stoppedByPhone -> "Stopped from a phone"
+                    else -> "Stopped by the e-stop"
+                }))
             s.runEndedAgoMs != null && s.runEndedAgoMs < AFTER_RUN_MS && afterRunShown(s.lastOffKind, s.lastOffReason) -> afterRun(s)
             faults.any { it.hard && it != Fault.LOCKED && it != Fault.ESTOP } -> Sign(Page.NOT_READY, Level.INFO, null, "NOT READY",
                 lines = notReadyLines(faults))
